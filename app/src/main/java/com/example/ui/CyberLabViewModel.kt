@@ -5,16 +5,10 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.AssetEntity
-import com.example.data.local.CveEvaluationEntity
 import com.example.data.local.CyberLabDatabase
 import com.example.data.local.EvidenceEntity
 import com.example.data.local.SecurityReportEntity
 import com.example.data.repository.CyberLabRepository
-import com.example.domain.cve.AffectedRangeRule
-import com.example.domain.cve.CpeParser
-import com.example.domain.cve.CveEngineV2
-import com.example.domain.cve.CveEvaluationResult
-import com.example.domain.cve.TargetIdentity
 import com.example.domain.evidence.UnifiedAnalysisSummary
 import com.example.domain.evidence.UnifiedEvidenceEngine
 import com.example.domain.network.AuthorizedSecurityScanner
@@ -24,12 +18,12 @@ import com.example.domain.network.NetworkSnapshot
 import com.example.domain.network.PortFinding
 import com.example.domain.network.PortScanResult
 import com.example.domain.network.WebFingerprintResult
-import com.example.domain.nvd.NvdConnectionState
-import com.example.domain.nvd.NvdConnectionStatus
-import com.example.domain.nvd.NvdDatabaseManager
-import com.example.domain.nvd.NvdSearchHit
 import com.example.domain.report.ReportBuilder
-import com.example.domain.report.ReportDiffSummary
+import com.example.domain.risk.RiskPostureReport
+import com.example.domain.risk.SecurityRiskEngine
+import com.example.domain.scanner.MultiStageScanState
+import com.example.domain.scanner.ScanStageConfig
+import com.example.domain.scanner.SecurityScanController
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -43,26 +37,11 @@ import kotlinx.coroutines.launch
 
 enum class CyberTab(val route: String) {
     DASHBOARD("dashboard"),
-    NVD("nvd"),
-    CVE("cve"),
+    SCANNER("scanner"),
+    RISK("risk"),
     ASSETS("assets"),
     REPORTS("reports")
 }
-
-data class NvdSearchUiState(
-    val query: String = "",
-    val isSearching: Boolean = false,
-    val hits: List<NvdSearchHit> = emptyList(),
-    val errorMessage: String? = null,
-    val hasSearched: Boolean = false
-)
-
-data class CveLabUiState(
-    val isEvaluating: Boolean = false,
-    val latestResult: CveEvaluationResult? = null,
-    val batchResults: List<CveEvaluationResult> = emptyList(),
-    val lastError: String? = null
-)
 
 class CyberLabViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -73,20 +52,16 @@ class CyberLabViewModel(application: Application) : AndroidViewModel(application
         cveEvaluationDao = database.cveEvaluationDao(),
         securityReportDao = database.securityReportDao()
     )
-    private val nvdManager = NvdDatabaseManager(application)
+    private val scanController = SecurityScanController()
     private val networkProvider = NetworkDiagnosticsProvider(application)
 
-    val nvdState: StateFlow<NvdConnectionState> = nvdManager.state
+    val scanState: StateFlow<MultiStageScanState> = scanController.state
 
     val assets: StateFlow<List<AssetEntity>> = repository.assets.stateIn(
         viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList()
     )
 
     val evidenceItems: StateFlow<List<EvidenceEntity>> = repository.evidenceItems.stateIn(
-        viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList()
-    )
-
-    val evaluations: StateFlow<List<CveEvaluationEntity>> = repository.evaluations.stateIn(
         viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList()
     )
 
@@ -102,14 +77,27 @@ class CyberLabViewModel(application: Application) : AndroidViewModel(application
         UnifiedAnalysisSummary(emptyList(), 0, 0, 0)
     )
 
+    val riskReport: StateFlow<RiskPostureReport> = combine(
+        scanState,
+        evidenceItems,
+        unifiedSummary
+    ) { scan, evidence, summary ->
+        SecurityRiskEngine.evaluate(
+            portScan = scan.portResult,
+            webResult = scan.webResult,
+            tlsResult = scan.tlsResult,
+            dnsResult = scan.dnsResult,
+            evidenceItems = evidence,
+            correlationSummary = summary
+        )
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        RiskPostureReport(100, "لا توجد نتائج بعد", emptyList(), 0, 0, 0, 0)
+    )
+
     private val _selectedTab = MutableStateFlow(CyberTab.DASHBOARD)
     val selectedTab: StateFlow<CyberTab> = _selectedTab.asStateFlow()
-
-    private val _nvdSearchState = MutableStateFlow(NvdSearchUiState())
-    val nvdSearchState: StateFlow<NvdSearchUiState> = _nvdSearchState.asStateFlow()
-
-    private val _cveLabState = MutableStateFlow(CveLabUiState())
-    val cveLabState: StateFlow<CveLabUiState> = _cveLabState.asStateFlow()
 
     private val _networkSnapshot = MutableStateFlow(NetworkSnapshot())
     val networkSnapshot: StateFlow<NetworkSnapshot> = _networkSnapshot.asStateFlow()
@@ -137,190 +125,34 @@ class CyberLabViewModel(application: Application) : AndroidViewModel(application
 
     init {
         refreshNetworkSnapshot()
-        viewModelScope.launch {
-            nvdManager.restorePersistedConnection()
-        }
     }
 
     fun selectTab(tab: CyberTab) {
         _selectedTab.value = tab
     }
 
-    // --- SAF NVD Operations ---
-    fun connectNvdDatabase(uri: Uri) {
+    // --- Multi-Stage Security Scan Controller ---
+    fun runMultiStageScan(target: String, config: ScanStageConfig) {
         viewModelScope.launch {
-            nvdManager.connectToUri(uri, takePermission = true)
-            val status = nvdManager.state.value.status
-            if (status == NvdConnectionStatus.READY) {
-                _toastMessage.emit("تم ربط قاعدة NVD بنجاح (قراءة فقط دون نسخ).")
-            } else if (status == NvdConnectionStatus.SCHEMA_PARTIAL) {
-                _toastMessage.emit("تم فتح قاعدة SQLite مع نقص في بعض الجداول الأساسية.")
+            scanController.runFullScan(target, config)
+            val s = scanController.state.value
+            if (s.errorMessage != null) {
+                _toastMessage.emit(s.errorMessage)
             } else {
-                _toastMessage.emit(nvdManager.state.value.errorMessage ?: "تعذر ربط القاعدة.")
+                _toastMessage.emit("اكتمل الفحص الأمني — افتح تبويب المخاطر لمراجعة التقييم.")
             }
         }
     }
 
-    fun recheckNvdDatabase() {
-        viewModelScope.launch {
-            nvdManager.recheck()
-            _toastMessage.emit("تم تحديث فحص اتصال قاعدة NVD.")
-        }
-    }
-
-    fun disconnectNvdDatabase() {
-        viewModelScope.launch {
-            nvdManager.disconnect()
-            _nvdSearchState.value = NvdSearchUiState()
-            _toastMessage.emit("تم فك ارتباط قاعدة NVD.")
-        }
-    }
-
-    fun searchNvd(query: String) {
-        val trimmed = query.trim()
-        _nvdSearchState.value = _nvdSearchState.value.copy(
-            query = query,
-            isSearching = trimmed.isNotEmpty(),
-            errorMessage = null
-        )
-        if (trimmed.isEmpty()) {
-            _nvdSearchState.value = NvdSearchUiState(query = "")
+    fun ingestAllScanEvidence(assetId: Long? = null) {
+        val items = scanController.collectAllEvidence(assetId)
+        if (items.isEmpty()) {
+            viewModelScope.launch { _toastMessage.emit("لا توجد نتائج فحص لحفظها كأدلة.") }
             return
         }
         viewModelScope.launch {
-            val result = nvdManager.searchVulnerabilities(trimmed)
-            result.fold(
-                onSuccess = { hits ->
-                    _nvdSearchState.value = NvdSearchUiState(
-                        query = query,
-                        isSearching = false,
-                        hits = hits,
-                        errorMessage = null,
-                        hasSearched = true
-                    )
-                },
-                onFailure = { ex ->
-                    _nvdSearchState.value = NvdSearchUiState(
-                        query = query,
-                        isSearching = false,
-                        hits = emptyList(),
-                        errorMessage = ex.message ?: "تعذر تنفيذ البحث في قاعدة NVD.",
-                        hasSearched = true
-                    )
-                }
-            )
-        }
-    }
-
-    // --- CVE Engine V2 Operations ---
-    fun evaluateManualRule(
-        asset: AssetEntity?,
-        targetVendor: String,
-        targetProduct: String,
-        targetVersion: String,
-        targetCpe: String,
-        ruleCveId: String,
-        ruleVendor: String,
-        ruleProduct: String,
-        exactVersion: String,
-        startInc: String,
-        startExc: String,
-        endInc: String,
-        endExc: String,
-        severity: String,
-        saveToHistory: Boolean = true
-    ) {
-        val target = TargetIdentity(
-            vendor = targetVendor,
-            product = targetProduct,
-            version = targetVersion,
-            rawCpe = targetCpe
-        )
-        val rule = AffectedRangeRule(
-            cveId = ruleCveId.trim().uppercase().ifBlank { "LOCAL-CHECK" },
-            vendor = ruleVendor,
-            product = ruleProduct,
-            exactVersion = exactVersion.trim().ifBlank { null },
-            versionStartIncluding = startInc.trim().ifBlank { null },
-            versionStartExcluding = startExc.trim().ifBlank { null },
-            versionEndIncluding = endInc.trim().ifBlank { null },
-            versionEndExcluding = endExc.trim().ifBlank { null },
-            severity = severity
-        )
-        val result = CveEngineV2.evaluate(target, rule)
-        _cveLabState.value = CveLabUiState(
-            isEvaluating = false,
-            latestResult = result,
-            batchResults = emptyList(),
-            lastError = null
-        )
-
-        if (saveToHistory) {
-            viewModelScope.launch {
-                repository.saveEvaluation(result.toEntity(asset, source = "MANUAL_RULE"))
-                _toastMessage.emit("تم التقييم: ${result.verdict.labelAr}")
-            }
-        }
-    }
-
-    fun evaluateAgainstNvdDatabase(
-        asset: AssetEntity?,
-        targetVendor: String,
-        targetProduct: String,
-        targetVersion: String,
-        targetCpe: String
-    ) {
-        val parsed = if (targetCpe.isNotBlank()) CpeParser.parse(targetCpe) else null
-        val vendor = CpeParser.normalizeToken(targetVendor.ifBlank { parsed?.vendor.orEmpty() })
-        val product = CpeParser.normalizeToken(targetProduct.ifBlank { parsed?.product.orEmpty() })
-        val version = CpeParser.normalizeVersionToken(targetVersion.ifBlank { parsed?.version.orEmpty() })
-
-        if (product.isBlank()) {
-            _cveLabState.value = CveLabUiState(
-                lastError = "أدخل اسم المنتج أو صيغة CPE للبحث في قاعدة NVD."
-            )
-            return
-        }
-
-        _cveLabState.value = CveLabUiState(isEvaluating = true)
-        viewModelScope.launch {
-            val lookup = nvdManager.lookupAffectedRanges(vendor = vendor, product = product, limit = 150)
-            lookup.fold(
-                onSuccess = { rules ->
-                    if (rules.isEmpty()) {
-                        _cveLabState.value = CveLabUiState(
-                            isEvaluating = false,
-                            lastError = "لم يتم العثور على نطاقات تأثر مطابقة للمنتج '$product' في القاعدة المربوطة."
-                        )
-                        return@fold
-                    }
-                    val target = TargetIdentity(vendor, product, version, targetCpe)
-                    val results = rules.map { CveEngineV2.evaluate(target, it) }
-                        .sortedByDescending { it.riskScore }
-                    _cveLabState.value = CveLabUiState(
-                        isEvaluating = false,
-                        latestResult = results.firstOrNull(),
-                        batchResults = results,
-                        lastError = null
-                    )
-                    results.take(25).forEach { res ->
-                        repository.saveEvaluation(res.toEntity(asset, source = "NVD_SQLITE"))
-                    }
-                    _toastMessage.emit("تم تقييم ${results.size} قاعدة من NVD (مرتبة حسب المخاطر) وحفظ أعلى 25 نتيجة.")
-                },
-                onFailure = { ex ->
-                    _cveLabState.value = CveLabUiState(
-                        isEvaluating = false,
-                        lastError = ex.message ?: "تعذر الاستعلام من قاعدة NVD عبر SAF."
-                    )
-                }
-            )
-        }
-    }
-
-    fun deleteEvaluation(id: Long) {
-        viewModelScope.launch {
-            repository.deleteEvaluation(id)
+            items.forEach { repository.saveEvidence(it) }
+            _toastMessage.emit("تم حفظ ${items.size} دليل تقني وتحديث ربط الأدلة.")
         }
     }
 
@@ -336,16 +168,15 @@ class CyberLabViewModel(application: Application) : AndroidViewModel(application
         notes: String
     ) {
         if (name.isBlank()) return
-        val parsed = if (cpeString.isNotBlank()) CpeParser.parse(cpeString) else null
         viewModelScope.launch {
             repository.saveAsset(
                 AssetEntity(
                     name = name.trim(),
                     targetIdentifier = targetIdentifier.trim().ifBlank { name.trim() },
                     assetType = assetType,
-                    vendor = vendor.trim().ifBlank { parsed?.vendor.orEmpty() },
-                    product = product.trim().ifBlank { parsed?.product.orEmpty() },
-                    version = version.trim().ifBlank { parsed?.version.orEmpty() },
+                    vendor = vendor.trim(),
+                    product = product.trim(),
+                    version = version.trim(),
                     cpeString = cpeString.trim(),
                     notes = notes.trim()
                 )
@@ -377,7 +208,7 @@ class CyberLabViewModel(application: Application) : AndroidViewModel(application
                     assetId = asset?.id,
                     assetLabel = asset?.name.orEmpty(),
                     category = category,
-                    sourceEngine = if (extracted != null) "IDENTITY_V52" else "MANUAL",
+                    sourceEngine = if (extracted != null) "IDENTITY_ENGINE" else "MANUAL",
                     indicatorKey = indicatorKey.trim().ifBlank { category },
                     observedValue = observedValue.trim(),
                     extractedVendor = extracted?.vendor.orEmpty(),
@@ -403,7 +234,7 @@ class CyberLabViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    // --- Network Diagnostics ---
+    // --- Quick Network Tools inside Assets tab ---
     fun refreshNetworkSnapshot() {
         _networkSnapshot.value = networkProvider.captureSnapshot()
     }
@@ -469,8 +300,8 @@ class CyberLabViewModel(application: Application) : AndroidViewModel(application
                 scopeSummary = scopeSummary,
                 assets = assets.value,
                 evidence = evidenceItems.value,
-                evaluations = evaluations.value,
-                nvdState = nvdState.value
+                scanState = scanState.value,
+                riskReport = riskReport.value
             )
             repository.saveReport(report)
             _toastMessage.emit("تم إنشاء التقرير وحفظه محلياً.")
@@ -506,45 +337,10 @@ class CyberLabViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun computeLatestReportDiff(): ReportDiffSummary? {
-        val list = reports.value
-        if (list.size < 2) return null
-        return ReportBuilder.compareReports(list[0], list[1])
-    }
-
     fun deleteReport(id: Long) {
         viewModelScope.launch {
             repository.deleteReport(id)
             _toastMessage.emit("تم حذف التقرير.")
         }
-    }
-
-    override fun onCleared() {
-        super.onCleared()
-        nvdManager.close()
-    }
-
-    private fun CveEvaluationResult.toEntity(asset: AssetEntity?, source: String): CveEvaluationEntity {
-        return CveEvaluationEntity(
-            cveId = cveId,
-            assetId = asset?.id,
-            assetName = asset?.name.orEmpty(),
-            targetVendor = targetNormalized.vendor,
-            targetProduct = targetNormalized.product,
-            targetVersion = targetNormalized.version,
-            targetCpe = targetNormalized.rawCpe,
-            ruleVendor = ruleVendor,
-            ruleProduct = ruleProduct,
-            versionRangeDesc = versionRangeDescription,
-            verdict = verdict.code,
-            confidenceScore = confidenceScore,
-            severity = severity,
-            source = source,
-            reasoningTrace = buildString {
-                val cvssLabel = cvssScore?.let { " | CVSS ${String.format(java.util.Locale.US, "%.1f", it)}" }.orEmpty()
-                appendLine("مؤشر المخاطر: $riskScore/100 ($riskLevel)$cvssLabel")
-                append(formatTrace())
-            }
-        )
     }
 }

@@ -10,14 +10,11 @@ import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import com.example.data.local.AssetEntity
-import com.example.data.local.CveEvaluationEntity
 import com.example.data.local.EvidenceEntity
 import com.example.data.local.SecurityReportEntity
-import com.example.domain.cve.CveVerdict
-import com.example.domain.cve.RiskScorer
 import com.example.domain.evidence.UnifiedEvidenceEngine
-import com.example.domain.nvd.NvdConnectionState
-import com.example.domain.nvd.NvdConnectionStatus
+import com.example.domain.risk.RiskPostureReport
+import com.example.domain.scanner.MultiStageScanState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
@@ -29,50 +26,53 @@ data class ReportDiffSummary(
     val olderTitle: String,
     val assetDelta: Int,
     val evidenceDelta: Int,
-    val matchDelta: Int,
-    val noMatchDelta: Int,
-    val insufficientDelta: Int
+    val criticalDelta: Int,
+    val highDelta: Int,
+    val mediumDelta: Int
 )
 
 object ReportBuilder {
 
+    /**
+     * Generates an NVD-free security posture report from multi-stage scan findings,
+     * risk assessment, assets, and correlated evidence.
+     * Note: reuses existing Room columns (matchCount=critical, noMatchCount=high, insufficientCount=medium)
+     * to keep local database compatibility without destructive migrations.
+     */
     fun buildReport(
         title: String,
         scopeSummary: String,
         assets: List<AssetEntity>,
         evidence: List<EvidenceEntity>,
-        evaluations: List<CveEvaluationEntity>,
-        nvdState: NvdConnectionState
+        scanState: MultiStageScanState,
+        riskReport: RiskPostureReport
     ): SecurityReportEntity {
-        val matchCount = evaluations.count { it.verdict == CveVerdict.MATCH.code }
-        val noMatchCount = evaluations.count { it.verdict == CveVerdict.NO_MATCH.code }
-        val insufficientCount = evaluations.count { it.verdict == CveVerdict.INSUFFICIENT_EVIDENCE.code }
         val analysis = UnifiedEvidenceEngine.correlate(assets, evidence)
-
-        val nvdLabel = when (nvdState.status) {
-            NvdConnectionStatus.READY -> "${nvdState.displayName ?: "NVD"} (${nvdState.schemaMode.labelAr} · قراءة فقط)"
-            NvdConnectionStatus.SCHEMA_PARTIAL -> "${nvdState.displayName ?: "NVD"} (مخطط جزئي · ${nvdState.schemaMode.labelAr})"
-            else -> "تقييم قواعد محلية (قاعدة NVD غير مربوطة)"
+        val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
+        val nowStr = dateFormat.format(Date())
+        val sourceLabel = if (scanState.target.isNotBlank()) {
+            "فحص محلي متعدد المراحل · ${scanState.target} (${riskReport.score}/100)"
+        } else {
+            "تحليل الأدلة والمخاطر المحلي (${riskReport.score}/100)"
         }
 
         val executiveSummary = buildString {
-            append("تم تحليل ${assets.size} أصل و${evidence.size} دليل تقني ")
-            append("(تعارضات الهوية: ${analysis.totalConflicts}، متوسط الثقة: ${analysis.averageConfidence}%)، ")
-            append("وتسجيل ${evaluations.size} تقييم CVE V2 محافظ: ")
-            append("$matchCount تطابق موثوق، ")
-            append("$noMatchCount غير مطابق، ")
-            append("$insufficientCount أدلة غير كافية.")
+            append("مؤشر الوضع الأمني: ${riskReport.score}/100 (${riskReport.riskLevelLabelAr}). ")
+            append("تم رصد ${riskReport.findings.size} ملاحظة ")
+            append("(${riskReport.criticalCount} حرجة، ${riskReport.highCount} عالية، ${riskReport.mediumCount} متوسطة) ")
+            append("عبر ${assets.size} أصل و${evidence.size} دليل تقني ")
+            append("(تعارضات الهوية: ${analysis.totalConflicts}).")
         }
 
-        val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
-        val nowStr = dateFormat.format(Date())
-
         val markdown = buildString {
-            appendLine("# $title")
+            appendLine("# ${title.trim().ifBlank { "تقرير CYBER LAB الأمني - $nowStr" }}")
             appendLine()
             appendLine("- **التاريخ:** $nowStr")
-            appendLine("- **الوضع:** تحليل محلي حتمي (Deterministic Rules — بدون نموذج لغوي سحابي)")
-            appendLine("- **مصدر قاعدة NVD:** $nvdLabel")
+            appendLine("- **المحرك:** CYBER LAB (Kotlin Native — بدون NVD أو خوادم خارجية)")
+            appendLine("- **مؤشر الوضع الأمني:** ${riskReport.score}/100 (${riskReport.riskLevelLabelAr})")
+            if (scanState.target.isNotBlank()) {
+                appendLine("- **آخر هدف مفحوص:** `${scanState.target}`")
+            }
             if (scopeSummary.isNotBlank()) {
                 appendLine("- **النطاق المصرّح به:** $scopeSummary")
             }
@@ -80,56 +80,56 @@ object ReportBuilder {
             appendLine("## الملخص التنفيذي")
             appendLine(executiveSummary)
             appendLine()
-            appendLine("## فلسفة التقييم المحافظ (CVE V2)")
-            appendLine("لا يُعد التشابه الجزئي بين أسماء المنتجات دليلاً على وجود ثغرة. جميع النتائج مصنفة إلى ثلاث حالات فقط: `MATCH` و`NO_MATCH` و`INSUFFICIENT_EVIDENCE`.")
+
+            appendLine("## ملاحظات المخاطر والتوصيات (${riskReport.findings.size})")
+            if (riskReport.findings.isEmpty()) {
+                appendLine("_لا توجد ملاحظات مخاطر مسجلة._")
+            } else {
+                riskReport.findings.forEach { f ->
+                    appendLine("### [${f.severity.labelAr}] ${f.title}")
+                    appendLine("- **المصدر:** ${f.source}")
+                    appendLine("- **الدليل:** `${f.evidenceDetail}`")
+                    appendLine("- **التوصية:** ${f.remediation}")
+                }
+            }
             appendLine()
 
-            appendLine("## تحليل ارتباط الأصول والأدلة (${analysis.correlations.size})")
-            if (analysis.correlations.isEmpty()) {
-                appendLine("_لا توجد أصول مرتبطة بأدلة بعد._")
-            } else {
+            scanState.portResult?.takeIf { it.error == null }?.let { ports ->
+                appendLine("## المنافذ والخدمات المكتشفة (${ports.openFindings.size})")
+                ports.openFindings.forEach { pf ->
+                    appendLine("- `TCP/${pf.port}` **${pf.serviceName}** (${pf.latencyMs}ms)${if (pf.banner.isNotBlank()) " — `${pf.banner}`" else ""}")
+                }
+                appendLine()
+            }
+
+            scanState.tlsResult?.takeIf { it.error == null }?.let { tls ->
+                appendLine("## تحليل TLS/SSL")
+                appendLine("- **البروتوكول:** `${tls.protocol}` | **التشفير:** `${tls.cipherSuite}`")
+                appendLine("- **الصلاحية:** ${tls.validFrom} → ${tls.validUntil} (متبقي ${tls.daysRemaining} يوماً)")
+                tls.warnings.forEach { w -> appendLine("- ⚠ $w") }
+                appendLine()
+            }
+
+            scanState.dnsResult?.takeIf { it.error == null }?.let { dns ->
+                appendLine("## تحليل DNS")
+                appendLine("- **A Records:** `${dns.aRecords.joinToString(", ").ifBlank { "-" }}`")
+                appendLine("- **SPF:** ${if (dns.spfRecord.isNotBlank()) "متوفر" else "مفقود"} | **DMARC:** ${if (dns.dmarcRecord.isNotBlank()) "متوفر" else "مفقود"} | **DNSSEC:** ${dns.dnssecValidated}")
+                dns.warnings.forEach { w -> appendLine("- ⚠ $w") }
+                appendLine()
+            }
+
+            appendLine("## الأصول والأدلة (${assets.size} أصل · ${evidence.size} دليل)")
+            if (analysis.correlations.isNotEmpty()) {
                 analysis.correlations.forEach { corr ->
-                    appendLine("- **${corr.asset.name}** — الهوية المحسومة: `${corr.resolvedVendor.ifBlank { "?" }}:${corr.resolvedProduct.ifBlank { "?" }}:${corr.resolvedVersion.ifBlank { "?" }}` | الثقة: ${corr.overallConfidence}% | الأدلة: ${corr.linkedEvidenceCount} | التعارضات: ${corr.conflicts.size}")
-                    corr.conflicts.forEach { c -> appendLine("  - ⚠️ $c") }
+                    appendLine("- **${corr.asset.name}** — الأدلة: ${corr.linkedEvidenceCount} | الثقة: ${corr.overallConfidence}% | التعارضات: ${corr.conflicts.size}")
+                    corr.conflicts.forEach { c -> appendLine("  - ⚠ $c") }
                 }
             }
-            appendLine()
-
-            appendLine("## الأصول المسجّلة (${assets.size})")
-            if (assets.isEmpty()) {
-                appendLine("_لا توجد أصول مسجّلة._")
-            } else {
-                assets.forEach { a ->
-                    appendLine("- **${a.name}** (`${a.targetIdentifier}`) — النوع: ${a.assetType} | المورّد: `${a.vendor.ifBlank { "-" }}` | المنتج: `${a.product.ifBlank { "-" }}` | الإصدار: `${a.version.ifBlank { "-" }}`")
-                }
-            }
-            appendLine()
-
-            appendLine("## تقييمات CVE V2 (${evaluations.size})")
-            if (evaluations.isEmpty()) {
-                appendLine("_لا توجد تقييمات CVE محفوظة._")
-            } else {
-                evaluations.forEach { ev ->
-                    val verdict = CveVerdict.fromCode(ev.verdict)
-                    val (riskScore, riskLevel) = RiskScorer.compute(verdict, ev.severity, null, ev.confidenceScore)
-                    appendLine("### ${ev.cveId} — ${verdict.labelAr} (`${ev.verdict}`)")
-                    appendLine("- **الأصل:** ${ev.assetName.ifBlank { "تحليل مباشر" }}")
-                    appendLine("- **الهدف:** `${ev.targetVendor.ifBlank { "?" }}:${ev.targetProduct.ifBlank { "?" }}:${ev.targetVersion.ifBlank { "?" }}`")
-                    appendLine("- **النطاق المرجعي:** `${ev.versionRangeDesc}` | **الثقة:** ${ev.confidenceScore}% | **الشدة:** ${ev.severity} | **مؤشر المخاطر:** $riskScore/100 ($riskLevel)")
-                    appendLine("- **المصدر:** ${ev.source}")
-                    appendLine("```")
-                    appendLine(ev.reasoningTrace)
-                    appendLine("```")
-                }
-            }
-            appendLine()
-
-            appendLine("## الأدلة التقنية (${evidence.size})")
-            if (evidence.isEmpty()) {
-                appendLine("_لا توجد أدلة مسجّلة._")
-            } else {
+            if (evidence.isNotEmpty()) {
+                appendLine()
+                appendLine("### سجل الأدلة")
                 evidence.forEach { e ->
-                    appendLine("- **[${e.category}]** ${e.indicatorKey}: `${e.observedValue}` (الأصل: ${e.assetLabel.ifBlank { "غير مرتبط" }} | المحرك: ${e.sourceEngine} | الثقة: ${e.confidence}%)")
+                    appendLine("- **[${e.category}]** ${e.indicatorKey}: `${e.observedValue}` (${e.sourceEngine})")
                 }
             }
         }
@@ -140,10 +140,10 @@ object ReportBuilder {
             executiveSummary = executiveSummary,
             assetCount = assets.size,
             evidenceCount = evidence.size,
-            matchCount = matchCount,
-            noMatchCount = noMatchCount,
-            insufficientCount = insufficientCount,
-            nvdSourceLabel = nvdLabel,
+            matchCount = riskReport.criticalCount,
+            noMatchCount = riskReport.highCount,
+            insufficientCount = riskReport.mediumCount,
+            nvdSourceLabel = sourceLabel,
             markdownBody = markdown
         )
     }
@@ -154,47 +154,29 @@ object ReportBuilder {
             olderTitle = older.title,
             assetDelta = newer.assetCount - older.assetCount,
             evidenceDelta = newer.evidenceCount - older.evidenceCount,
-            matchDelta = newer.matchCount - older.matchCount,
-            noMatchDelta = newer.noMatchCount - older.noMatchCount,
-            insufficientDelta = newer.insufficientCount - older.insufficientCount
+            criticalDelta = newer.matchCount - older.matchCount,
+            highDelta = newer.noMatchCount - older.noMatchCount,
+            mediumDelta = newer.insufficientCount - older.insufficientCount
         )
 
     fun toJson(report: SecurityReportEntity): String {
         return buildString {
             appendLine("{")
-            appendLine("  \"schema\": \"cyber_lab_report_v2\",")
+            appendLine("  \"schema\": \"cyber_lab_posture_report_v3\",")
             appendLine("  \"title\": \"${escapeJson(report.title)}\",")
             appendLine("  \"scope\": \"${escapeJson(report.scopeSummary)}\",")
             appendLine("  \"createdAt\": ${report.createdAt},")
-            appendLine("  \"nvdSource\": \"${escapeJson(report.nvdSourceLabel)}\",")
+            appendLine("  \"source\": \"${escapeJson(report.nvdSourceLabel)}\",")
             appendLine("  \"executiveSummary\": \"${escapeJson(report.executiveSummary)}\",")
             appendLine("  \"metrics\": {")
             appendLine("    \"assets\": ${report.assetCount},")
             appendLine("    \"evidence\": ${report.evidenceCount},")
-            appendLine("    \"match\": ${report.matchCount},")
-            appendLine("    \"noMatch\": ${report.noMatchCount},")
-            appendLine("    \"insufficientEvidence\": ${report.insufficientCount}")
+            appendLine("    \"critical\": ${report.matchCount},")
+            appendLine("    \"high\": ${report.noMatchCount},")
+            appendLine("    \"medium\": ${report.insufficientCount}")
             appendLine("  },")
-            appendLine("  \"markdownBody\": \"${escapeJson(report.markdownBody)}\",")
-            appendLine("  \"notes\": [")
-            appendLine("    \"Deterministic offline report generated by CYBER LAB.\"")
-            appendLine("  ]")
+            appendLine("  \"markdownBody\": \"${escapeJson(report.markdownBody)}\"")
             append("}")
-        }
-    }
-
-    private fun escapeJson(input: String): String = buildString(input.length + 16) {
-        for (ch in input) {
-            when (ch) {
-                '\\' -> append("\\\\")
-                '"' -> append("\\\"")
-                '\b' -> append("\\b")
-                '\u000C' -> append("\\f")
-                '\n' -> append("\\n")
-                '\r' -> append("\\r")
-                '\t' -> append("\\t")
-                else -> if (ch < ' ') append(String.format(Locale.US, "\\u%04x", ch.code)) else append(ch)
-            }
         }
     }
 
@@ -219,12 +201,12 @@ object ReportBuilder {
                 .container { max-width: 860px; margin: auto; background: #111926; border: 1px solid #243248; border-radius: 14px; padding: 24px; }
                 h1 { margin-top: 0; color: #22d3ee; }
                 .meta { color: #94a3b8; font-size: 14px; margin-bottom: 18px; }
-                .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin: 18px 0; }
+                .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; margin: 18px 0; }
                 .card { background: #0c1320; border: 1px solid #1e293b; border-radius: 10px; padding: 12px; text-align: center; }
                 .num { font-size: 22px; font-weight: bold; }
-                .match { color: #34d399; }
-                .nomatch { color: #94a3b8; }
-                .insuff { color: #fbbf24; }
+                .crit { color: #f87171; }
+                .high { color: #fbbf24; }
+                .med { color: #22d3ee; }
                 .body-box { background: #0c1320; border: 1px solid #1e293b; border-radius: 10px; padding: 16px; white-space: pre-wrap; font-size: 13px; color: #cbd5e1; }
                 @media print { body { background: #fff; color: #111; } .container, .card, .body-box { background: #fff; border-color: #ccc; color: #111; } h1 { color: #0f172a; } }
               </style>
@@ -237,9 +219,9 @@ object ReportBuilder {
                 <div class="cards">
                   <div class="card"><div class="num">${report.assetCount}</div><div>الأصول</div></div>
                   <div class="card"><div class="num">${report.evidenceCount}</div><div>الأدلة</div></div>
-                  <div class="card"><div class="num match">${report.matchCount}</div><div>تطابق موثوق</div></div>
-                  <div class="card"><div class="num nomatch">${report.noMatchCount}</div><div>غير مطابق</div></div>
-                  <div class="card"><div class="num insuff">${report.insufficientCount}</div><div>أدلة غير كافية</div></div>
+                  <div class="card"><div class="num crit">${report.matchCount}</div><div>حرجة</div></div>
+                  <div class="card"><div class="num high">${report.noMatchCount}</div><div>عالية</div></div>
+                  <div class="card"><div class="num med">${report.insufficientCount}</div><div>متوسطة</div></div>
                 </div>
                 <div class="body-box">$safeMarkdown</div>
               </div>
@@ -262,14 +244,14 @@ object ReportBuilder {
         withContext(Dispatchers.IO) {
             runCatching {
                 val pdf = PdfDocument()
-                val pageWidth = 595 // A4 points
+                val pageWidth = 595
                 val pageHeight = 842
                 val margin = 36f
                 val contentWidth = (pageWidth - margin * 2).toInt()
 
                 val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                     color = Color.rgb(15, 23, 42)
-                    textSize = 18f
+                    textSize = 11f
                     isFakeBoldText = true
                 }
                 val bodyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -301,8 +283,7 @@ object ReportBuilder {
                     val page = pdf.startPage(pageInfo)
                     val canvas: Canvas = page.canvas
 
-                    // Header bar
-                    canvas.drawText("CYBER LAB Security Report — Page $pageIndex", margin, margin + 8f, titlePaint.apply { textSize = 11f })
+                    canvas.drawText("CYBER LAB Security Assessment — Page $pageIndex", margin, margin + 8f, titlePaint)
 
                     val topY = layout.getLineTop(startLine)
                     var endLine = startLine
@@ -332,6 +313,21 @@ object ReportBuilder {
                 pdf.close()
             }
         }
+
+    private fun escapeJson(input: String): String = buildString(input.length + 16) {
+        for (ch in input) {
+            when (ch) {
+                '\\' -> append("\\\\")
+                '"' -> append("\\\"")
+                '\b' -> append("\\b")
+                '\u000C' -> append("\\f")
+                '\n' -> append("\\n")
+                '\r' -> append("\\r")
+                '\t' -> append("\\t")
+                else -> if (ch < ' ') append(String.format(Locale.US, "\\u%04x", ch.code)) else append(ch)
+            }
+        }
+    }
 
     private fun escapeHtml(input: String): String =
         input.replace("&", "&amp;")

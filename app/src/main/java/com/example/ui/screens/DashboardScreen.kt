@@ -20,21 +20,21 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.Assessment
-import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Lan
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Memory
+import androidx.compose.material.icons.outlined.Public
+import androidx.compose.material.icons.outlined.Radar
 import androidx.compose.material.icons.outlined.Security
-import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.WarningAmber
-import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -53,18 +53,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.local.AssetEntity
-import com.example.data.local.CveEvaluationEntity
 import com.example.data.local.EvidenceEntity
 import com.example.data.local.SecurityReportEntity
-import com.example.domain.cve.CveVerdict
 import com.example.domain.evidence.UnifiedAnalysisSummary
 import com.example.domain.network.NetworkSnapshot
-import com.example.domain.nvd.NvdConnectionState
-import com.example.domain.nvd.NvdConnectionStatus
-import com.example.domain.nvd.formatBytes
+import com.example.domain.risk.RiskPostureReport
+import com.example.domain.scanner.MultiStageScanState
 import com.example.ui.CyberTab
 import com.example.ui.components.CyberCard
-import com.example.ui.components.LtrTechText
 import com.example.ui.components.MetricTile
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
@@ -77,12 +73,9 @@ import com.example.ui.theme.CrimsonSoft
 import com.example.ui.theme.CyanContainer
 import com.example.ui.theme.CyanPulse
 import com.example.ui.theme.EmeraldContainer
-import com.example.ui.theme.EmeraldMatch
 import com.example.ui.theme.EmeraldSoft
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.OnCyanDark
-import com.example.ui.theme.SlateContainer
-import com.example.ui.theme.SlateNoMatch
 import com.example.ui.theme.TealSecondary
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
@@ -90,19 +83,21 @@ import com.example.ui.theme.VoidBlack
 
 @Composable
 fun DashboardScreen(
-    nvdState: NvdConnectionState,
     assets: List<AssetEntity>,
     evidenceItems: List<EvidenceEntity>,
-    evaluations: List<CveEvaluationEntity>,
     reports: List<SecurityReportEntity>,
     unifiedSummary: UnifiedAnalysisSummary,
     networkSnapshot: NetworkSnapshot,
+    scanState: MultiStageScanState,
+    riskReport: RiskPostureReport,
     onNavigate: (CyberTab) -> Unit,
-    onPickNvdFile: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val matchCount = evaluations.count { it.verdict == CveVerdict.MATCH.code }
-    val insufficientCount = evaluations.count { it.verdict == CveVerdict.INSUFFICIENT_EVIDENCE.code }
+    val postureColor = when {
+        riskReport.score >= 80 -> EmeraldSoft
+        riskReport.score >= 55 -> AmberSoft
+        else -> CrimsonSoft
+    }
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -167,14 +162,14 @@ fun DashboardScreen(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Outlined.Lock,
+                                            imageVector = Icons.Outlined.Radar,
                                             contentDescription = null,
                                             tint = CyanPulse,
                                             modifier = Modifier.size(13.dp)
                                         )
                                         Spacer(modifier = Modifier.width(4.dp))
                                         Text(
-                                            text = "SAF Read-Only",
+                                            text = "Kotlin Native",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = CyanPulse
                                         )
@@ -189,7 +184,7 @@ fun DashboardScreen(
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = "محلل الأمن المحلي · جسر NVD عبر SAF ومحرك CVE V2 المحافظ",
+                                    text = "منصة فحص أمني متعددة المراحل · منافذ TCP · ويب · TLS · DNS · مخاطر",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = TextSecondary
                                 )
@@ -199,114 +194,79 @@ fun DashboardScreen(
                 }
             }
 
-            // NVD SAF Primary Status Card
+            // Security Posture & Multi-Stage Scan Card
             item {
-                val (statusLabel, pillColor, pillBg) = when (nvdState.status) {
-                    NvdConnectionStatus.READY -> Triple("متصل · جاهز", EmeraldSoft, EmeraldContainer)
-                    NvdConnectionStatus.SCHEMA_PARTIAL -> Triple("مخطط جزئي", AmberSoft, AmberContainer)
-                    NvdConnectionStatus.CONNECTING -> Triple("جارٍ الفتح...", CyanPulse, CyanContainer)
-                    NvdConnectionStatus.ERROR -> Triple("خطأ في الربط", CrimsonSoft, CrimsonContainer)
-                    NvdConnectionStatus.UNLINKED -> Triple("غير مربوط", AmberSoft, AmberContainer)
-                }
-
                 CyberCard(
-                    borderColor = pillColor.copy(alpha = 0.4f),
-                    onClick = { onNavigate(CyberTab.NVD) }
+                    borderColor = postureColor.copy(alpha = 0.4f),
+                    onClick = { onNavigate(CyberTab.RISK) }
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(pillBg),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Storage,
-                                    contentDescription = null,
-                                    tint = pillColor,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column {
-                                Text(
-                                    text = "قاعدة بيانات NVD المحلية",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = TextPrimary
-                                )
-                                val subtitle = when (nvdState.status) {
-                                    NvdConnectionStatus.READY,
-                                    NvdConnectionStatus.SCHEMA_PARTIAL ->
-                                        "${nvdState.displayName ?: "cve_full_2026.db"} · ${formatBytes(nvdState.fileSizeBytes)}"
-                                    NvdConnectionStatus.ERROR ->
-                                        nvdState.errorCode ?: "SQLITE_OPEN_ERROR"
-                                    else -> "افتح cve_full_2026.db عبر SAF دون نسخ"
-                                }
-                                Text(
-                                    text = subtitle,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = TextSecondary
-                                )
-                            }
-                        }
-                        StatusPill(label = statusLabel, color = pillColor, containerColor = pillBg)
-                    }
-
-                    if (nvdState.fdPath != null) {
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(AbyssSurface)
-                                .padding(horizontal = 10.dp, vertical = 7.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("مؤشر الوضع الأمني", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
                             Text(
-                                text = "واصف الملف (نسخ = 0 بايت):",
+                                text = if (scanState.target.isNotBlank()) "آخر هدف: ${scanState.target}" else "لم يُنفّذ فحص بعد",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextSecondary
                             )
-                            LtrTechText(text = nvdState.fdPath, color = CyanPulse)
                         }
+                        StatusPill(
+                            label = riskReport.riskLevelLabelAr,
+                            color = postureColor,
+                            containerColor = when {
+                                riskReport.score >= 80 -> EmeraldContainer
+                                riskReport.score >= 55 -> AmberContainer
+                                else -> CrimsonContainer
+                            }
+                        )
                     }
-
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Bottom
+                    ) {
+                        Text(
+                            text = "${riskReport.score} / 100",
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = postureColor,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "${riskReport.findings.size} ملاحظة مرصودة",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    LinearProgressIndicator(
+                        progress = { riskReport.score / 100f },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(6.dp)),
+                        color = postureColor,
+                        trackColor = AbyssSurface
+                    )
                     Spacer(modifier = Modifier.height(12.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Button(
-                            onClick = onPickNvdFile,
+                            onClick = { onNavigate(CyberTab.SCANNER) },
                             modifier = Modifier
                                 .weight(1f)
-                                .testTag("dashboard_pick_nvd_button"),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = CyanPulse,
-                                contentColor = OnCyanDark
-                            ),
+                                .testTag("dashboard_start_scan_button"),
+                            colors = ButtonDefaults.buttonColors(containerColor = CyanPulse, contentColor = OnCyanDark),
                             shape = RoundedCornerShape(10.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.FolderOpen,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
+                            Icon(Icons.Outlined.Radar, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = if (nvdState.status == NvdConnectionStatus.UNLINKED) "ربط القاعدة" else "تغيير الملف",
-                                style = MaterialTheme.typography.labelLarge
-                            )
+                            Text("بدء الفحص", style = MaterialTheme.typography.labelLarge)
                         }
                         FilledTonalButton(
-                            onClick = { onNavigate(CyberTab.NVD) },
+                            onClick = { onNavigate(CyberTab.RISK) },
                             modifier = Modifier.weight(1f),
                             colors = ButtonDefaults.filledTonalButtonColors(
                                 containerColor = CyanContainer,
@@ -314,13 +274,9 @@ fun DashboardScreen(
                             ),
                             shape = RoundedCornerShape(10.dp)
                         ) {
-                            Text(text = "تشخيص SAF", style = MaterialTheme.typography.labelLarge)
+                            Text("عرض المخاطر", style = MaterialTheme.typography.labelLarge)
                             Spacer(modifier = Modifier.width(6.dp))
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
+                            Icon(Icons.AutoMirrored.Outlined.ArrowForward, contentDescription = null, modifier = Modifier.size(16.dp))
                         }
                     }
                 }
@@ -353,16 +309,16 @@ fun DashboardScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         MetricTile(
-                            label = "تطابقات CVE موثوقة",
-                            value = "$matchCount / ${evaluations.size}",
-                            accent = if (matchCount > 0) EmeraldMatch else SlateNoMatch,
-                            icon = Icons.Outlined.BugReport,
+                            label = "ملاحظات المخاطر",
+                            value = riskReport.findings.size.toString(),
+                            accent = if (riskReport.criticalCount > 0) CrimsonSoft else AmberSoft,
+                            icon = Icons.Outlined.Security,
                             modifier = Modifier.weight(1f)
                         )
                         MetricTile(
                             label = "التقارير المحفوظة",
                             value = reports.size.toString(),
-                            accent = AmberSoft,
+                            accent = EmeraldSoft,
                             icon = Icons.Outlined.Assessment,
                             modifier = Modifier.weight(1f)
                         )
@@ -370,84 +326,50 @@ fun DashboardScreen(
                 }
             }
 
-            // Conservative CVE V2 Philosophy Banner
-            item {
-                CyberCard(borderColor = CyanPulse.copy(alpha = 0.25f)) {
-                    SectionHeader(
-                        title = "فلسفة الكشف المحافظ (CVE V2)",
-                        icon = Icons.Outlined.Security,
-                        subtitle = "تقليل الإنذارات الكاذبة دون افتراض التطابق"
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        StatusPill("تطابق موثوق", EmeraldSoft, EmeraldContainer, modifier = Modifier.weight(1f))
-                        StatusPill("لا يوجد تطابق", SlateNoMatch, SlateContainer, modifier = Modifier.weight(1f))
-                        StatusPill("أدلة غير كافية", AmberSoft, AmberContainer, modifier = Modifier.weight(1f))
-                    }
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = "التشابه الجزئي بين أسماء المنتجات لا يُعد دليلاً على وجود ثغرة. يتحقق المحرك من هوية المنتج والمورّد ونطاق الإصدارات قبل إصدار القرار.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary
-                    )
-                    if (insufficientCount > 0) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = "لديك حالياً $insufficientCount تقييم بحالة «أدلة غير كافية» بانتظار استكمال رقم الإصدار أو المورّد.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = AmberSoft
-                        )
-                    }
-                }
-            }
-
-            // Engines Health Matrix
+            // Active Analyzers Matrix
             item {
                 CyberCard {
                     SectionHeader(
-                        title = "حالة المحركات المحلية",
+                        title = "المحركات الأمنية النشطة",
                         icon = Icons.Outlined.Memory,
-                        subtitle = "تشغيل مستقل داخل Android دون خوادم خارجية"
+                        subtitle = "بنية معيارية دون اعتماد على قاعدة NVD (14GB)"
                     )
                     Spacer(modifier = Modifier.height(12.dp))
 
                     EngineStatusRow(
-                        name = "جسر Android SAF / SQLite",
-                        detail = if (nvdState.status == NvdConnectionStatus.READY || nvdState.status == NvdConnectionStatus.SCHEMA_PARTIAL) {
-                            "${nvdState.schemaMode.labelAr} · فهارس: ${nvdState.totalIndexes} · FTS5: ${nvdState.fts5Tables.size}"
-                        } else {
-                            "فتح مباشر عبر ParcelFileDescriptor + دعم JOIN وCVSS"
-                        },
-                        status = if (nvdState.status == NvdConnectionStatus.READY) "جاهز" else "انتظار",
-                        isActive = nvdState.status == NvdConnectionStatus.READY,
-                        onClick = { onNavigate(CyberTab.NVD) }
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    EngineStatusRow(
-                        name = "محرك CVE V2 المحافظ",
-                        detail = "CPE 2.2/2.3 · منطق AND/OR · CVSS ومؤشر المخاطر",
-                        status = "نشط",
-                        isActive = true,
-                        onClick = { onNavigate(CyberTab.CVE) }
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    EngineStatusRow(
-                        name = "محرك ربط الأدلة (قواعد حتمية)",
-                        detail = "تعارضات مرصودة: ${unifiedSummary.totalConflicts} · متوسط الثقة: ${unifiedSummary.averageConfidence}%",
-                        status = "نشط",
-                        isActive = true,
-                        onClick = { onNavigate(CyberTab.ASSETS) }
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    EngineStatusRow(
-                        name = "فحص المنافذ وبصمة الويب",
-                        detail = "Kotlin Sockets/HTTP/TLS (للأهداف المصرّح بها فقط) · ${networkSnapshot.transportLabel}",
-                        status = if (networkSnapshot.isConnected) "متصل" else "غير متصل",
+                        name = "فحص المنافذ وكشف الخدمات",
+                        detail = "Kotlin TCP Sockets + قراءة Banner سلبية",
+                        status = if (networkSnapshot.isConnected) "جاهز" else "غير متصل",
                         isActive = networkSnapshot.isConnected,
-                        onClick = { onNavigate(CyberTab.ASSETS) }
+                        icon = Icons.Outlined.Lan,
+                        onClick = { onNavigate(CyberTab.SCANNER) }
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    EngineStatusRow(
+                        name = "بصمة الويب وفحص الرؤوس",
+                        detail = "CMS · Security Headers · Cookies · الملفات القياسية",
+                        status = "جاهز",
+                        isActive = true,
+                        icon = Icons.Outlined.Public,
+                        onClick = { onNavigate(CyberTab.SCANNER) }
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    EngineStatusRow(
+                        name = "محلل TLS/SSL وDNS",
+                        detail = "صلاحية الشهادة والتشفير · SPF / DMARC / DNSSEC",
+                        status = "جاهز",
+                        isActive = true,
+                        icon = Icons.Outlined.Lock,
+                        onClick = { onNavigate(CyberTab.SCANNER) }
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    EngineStatusRow(
+                        name = "محرك الأدلة والمخاطر",
+                        detail = "تعارضات: ${unifiedSummary.totalConflicts} · متوسط الثقة: ${unifiedSummary.averageConfidence}%",
+                        status = "نشط",
+                        isActive = true,
+                        icon = Icons.Outlined.Hub,
+                        onClick = { onNavigate(CyberTab.RISK) }
                     )
                 }
             }
@@ -459,31 +381,25 @@ fun DashboardScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     QuickActionTile(
-                        title = "تقييم CVE V2",
-                        icon = Icons.Outlined.BugReport,
+                        title = "فحص شامل",
+                        icon = Icons.Outlined.Radar,
                         accent = CyanPulse,
-                        onClick = { onNavigate(CyberTab.CVE) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("quick_action_cve")
+                        onClick = { onNavigate(CyberTab.SCANNER) },
+                        modifier = Modifier.weight(1f).testTag("quick_action_scan")
                     )
                     QuickActionTile(
-                        title = "تشخيص الشبكة",
-                        icon = Icons.Outlined.Lan,
+                        title = "الأدلة",
+                        icon = Icons.Outlined.Hub,
                         accent = TealSecondary,
                         onClick = { onNavigate(CyberTab.ASSETS) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("quick_action_network")
+                        modifier = Modifier.weight(1f).testTag("quick_action_evidence")
                     )
                     QuickActionTile(
-                        title = "إنشاء تقرير",
+                        title = "التقارير",
                         icon = Icons.Outlined.Assessment,
                         accent = AmberSoft,
                         onClick = { onNavigate(CyberTab.REPORTS) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("quick_action_report")
+                        modifier = Modifier.weight(1f).testTag("quick_action_report")
                     )
                 }
             }
@@ -497,6 +413,7 @@ private fun EngineStatusRow(
     detail: String,
     status: String,
     isActive: Boolean,
+    icon: ImageVector,
     onClick: () -> Unit
 ) {
     Surface(
@@ -524,16 +441,8 @@ private fun EngineStatusRow(
                 )
                 Spacer(modifier = Modifier.width(10.dp))
                 Column {
-                    Text(
-                        text = name,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = TextPrimary
-                    )
-                    Text(
-                        text = detail,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary
-                    )
+                    Text(name, style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                    Text(detail, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                 }
             }
             Text(
@@ -565,19 +474,9 @@ private fun QuickActionTile(
             modifier = Modifier.padding(vertical = 14.dp, horizontal = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = title,
-                tint = accent,
-                modifier = Modifier.size(22.dp)
-            )
+            Icon(imageVector = icon, contentDescription = title, tint = accent, modifier = Modifier.size(22.dp))
             Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = title,
-                style = MaterialTheme.typography.labelMedium,
-                color = TextPrimary,
-                maxLines = 1
-            )
+            Text(title, style = MaterialTheme.typography.labelMedium, color = TextPrimary, maxLines = 1)
         }
     }
 }

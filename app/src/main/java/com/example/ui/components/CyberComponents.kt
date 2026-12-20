@@ -35,10 +35,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import com.example.domain.cve.CveVerdict
+import com.example.domain.risk.RiskSeverity
 import com.example.ui.theme.AmberContainer
 import com.example.ui.theme.AmberSoft
 import com.example.ui.theme.CardSurface
+import com.example.ui.theme.CrimsonContainer
+import com.example.ui.theme.CrimsonSoft
 import com.example.ui.theme.CyanContainer
 import com.example.ui.theme.CyanPulse
 import com.example.ui.theme.EmeraldContainer
@@ -199,11 +201,13 @@ fun StatusPill(
 }
 
 @Composable
-fun VerdictBadge(verdict: CveVerdict, modifier: Modifier = Modifier) {
-    val (bg, fg, icon) = when (verdict) {
-        CveVerdict.MATCH -> Triple(EmeraldContainer, EmeraldSoft, Icons.Outlined.Verified)
-        CveVerdict.NO_MATCH -> Triple(SlateContainer, SlateNoMatch, Icons.Outlined.Cancel)
-        CveVerdict.INSUFFICIENT_EVIDENCE -> Triple(AmberContainer, AmberSoft, Icons.Outlined.HelpOutline)
+fun RiskSeverityBadge(severity: RiskSeverity, modifier: Modifier = Modifier) {
+    val (bg, fg, icon) = when (severity) {
+        RiskSeverity.CRITICAL -> Triple(CrimsonContainer, CrimsonSoft, Icons.Outlined.Cancel)
+        RiskSeverity.HIGH -> Triple(AmberContainer, AmberSoft, Icons.Outlined.HelpOutline)
+        RiskSeverity.MEDIUM -> Triple(AmberContainer, AmberSoft, Icons.Outlined.HelpOutline)
+        RiskSeverity.LOW -> Triple(CyanContainer, CyanPulse, Icons.Outlined.Verified)
+        RiskSeverity.INFO -> Triple(SlateContainer, SlateNoMatch, Icons.Outlined.Verified)
     }
     Surface(
         modifier = modifier,
@@ -217,13 +221,13 @@ fun VerdictBadge(verdict: CveVerdict, modifier: Modifier = Modifier) {
         ) {
             Icon(
                 imageVector = icon,
-                contentDescription = verdict.labelAr,
+                contentDescription = severity.labelAr,
                 tint = fg,
                 modifier = Modifier.size(14.dp)
             )
             Spacer(modifier = Modifier.width(5.dp))
             Text(
-                text = verdict.labelAr,
+                text = severity.labelAr,
                 style = MaterialTheme.typography.labelMedium,
                 color = fg,
                 fontWeight = FontWeight.Bold

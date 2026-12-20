@@ -62,6 +62,13 @@ data class TlsCertificateInfo(
     val cipherSuite: String
 )
 
+data class WellKnownPathCheck(
+    val path: String,
+    val statusCode: Int,
+    val accessible: Boolean,
+    val note: String
+)
+
 data class WebFingerprintResult(
     val targetUrl: String,
     val finalUrl: String,
@@ -72,6 +79,9 @@ data class WebFingerprintResult(
     val generatorHeader: String = "",
     val securityHeaders: List<SecurityHeaderCheck> = emptyList(),
     val detectedTech: List<TechIndicator> = emptyList(),
+    val corsWildcard: Boolean = false,
+    val cookieWarnings: List<String> = emptyList(),
+    val wellKnownChecks: List<WellKnownPathCheck> = emptyList(),
     val tlsInfo: TlsCertificateInfo? = null,
     val error: String? = null
 )
@@ -366,6 +376,15 @@ object AuthorizedSecurityScanner {
                 }
 
                 val tech = detectTechnologies(server, poweredBy, generator, headersConcat, bodySample)
+                val corsWildcard = conn.getHeaderField("Access-Control-Allow-Origin")?.trim() == "*"
+                val isHttps = finalUrl.startsWith("https://", true)
+                val cookieWarnings = inspectCookies(conn.headerFields, isHttps)
+                val originBase = runCatching {
+                    val u = URL(finalUrl)
+                    val pSuffix = if (u.port != -1 && u.port != u.defaultPort) ":${u.port}" else ""
+                    "${u.protocol}://${u.host}$pSuffix"
+                }.getOrDefault(normalizedUrl.trimEnd('/'))
+                val wellKnown = checkStandardMetadataPaths(originBase)
 
                 WebFingerprintResult(
                     targetUrl = normalizedUrl,
@@ -377,6 +396,9 @@ object AuthorizedSecurityScanner {
                     generatorHeader = generator,
                     securityHeaders = securityChecks,
                     detectedTech = tech,
+                    corsWildcard = corsWildcard,
+                    cookieWarnings = cookieWarnings,
+                    wellKnownChecks = wellKnown,
                     tlsInfo = tlsInfo
                 )
             } catch (e: Exception) {
@@ -391,6 +413,56 @@ object AuthorizedSecurityScanner {
                 conn?.disconnect()
             }
         }
+
+    private fun inspectCookies(headers: Map<String?, List<String>>, isHttps: Boolean): List<String> {
+        val warnings = mutableListOf<String>()
+        headers.forEach { (key, values) ->
+            if (key.equals("Set-Cookie", ignoreCase = true)) {
+                values.forEach { cookie ->
+                    val name = cookie.substringBefore('=').trim().take(32)
+                    val low = cookie.lowercase()
+                    val missing = mutableListOf<String>()
+                    if (isHttps && "secure" !in low) missing.add("Secure")
+                    if ("httponly" !in low) missing.add("HttpOnly")
+                    if ("samesite" !in low) missing.add("SameSite")
+                    if (missing.isNotEmpty()) {
+                        warnings.add("Cookie '$name' يفتقر إلى: ${missing.joinToString(", ")}")
+                    }
+                }
+            }
+        }
+        return warnings.take(5)
+    }
+
+    /**
+     * Strictly defensive check of standard public metadata endpoints (no brute-force wordlists).
+     */
+    private fun checkStandardMetadataPaths(originBase: String): List<WellKnownPathCheck> {
+        val paths = listOf(
+            "/.well-known/security.txt" to "إفصاح أمني قياسي (RFC 9116)",
+            "/robots.txt" to "سياسة فهرسة محركات البحث",
+            "/sitemap.xml" to "خريطة الموقع العامة",
+            "/.well-known/change-password" to "مسار تغيير كلمة المرور القياسي"
+        )
+        return paths.map { (path, note) ->
+            var c: HttpURLConnection? = null
+            try {
+                c = (URL("$originBase$path").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "HEAD"
+                    instanceFollowRedirects = false
+                    connectTimeout = 2500
+                    readTimeout = 2500
+                    setRequestProperty("User-Agent", "CYBER-LAB-MetadataCheck/1.0")
+                }
+                val code = c.responseCode
+                WellKnownPathCheck(path = path, statusCode = code, accessible = code in 200..299, note = note)
+            } catch (_: Exception) {
+                WellKnownPathCheck(path = path, statusCode = 0, accessible = false, note = note)
+            } finally {
+                c?.disconnect()
+            }
+        }
+    }
 
     private fun detectTechnologies(
         server: String,

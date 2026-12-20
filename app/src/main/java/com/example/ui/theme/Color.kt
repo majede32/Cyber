@@ -20,7 +20,7 @@ val OnCyanDark = Color(0xFF041C24)
 val TealSecondary = Color(0xFF2DD4BF)
 val TealContainer = Color(0xFF0C3433)
 
-// Semantic Verdict Colors (Conservative CVE V2 philosophy)
+// Semantic Risk Severity Colors
 val EmeraldMatch = Color(0xFF10B981)
 val EmeraldContainer = Color(0xFF0A2E25)
 val EmeraldSoft = Color(0xFF34D399)

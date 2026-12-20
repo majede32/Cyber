@@ -61,6 +61,8 @@ import com.example.ui.components.StatusPill
 import com.example.ui.theme.AbyssSurface
 import com.example.ui.theme.AmberContainer
 import com.example.ui.theme.AmberSoft
+import com.example.ui.theme.CrimsonContainer
+import com.example.ui.theme.CrimsonSoft
 import com.example.ui.theme.CyanContainer
 import com.example.ui.theme.CyanPulse
 import com.example.ui.theme.DeckSurface
@@ -183,16 +185,16 @@ fun ReportsScreen(
                                 modifier = Modifier.weight(1f)
                             )
                             StatusPill(
-                                label = "تطابق ${formatDelta(diffSummary.matchDelta)}",
-                                color = if (diffSummary.matchDelta > 0) AmberSoft else EmeraldSoft,
-                                containerColor = if (diffSummary.matchDelta > 0) AmberContainer else EmeraldContainer,
+                                label = "حرجة ${formatDelta(diffSummary.criticalDelta)}",
+                                color = if (diffSummary.criticalDelta > 0) CrimsonSoft else EmeraldSoft,
+                                containerColor = if (diffSummary.criticalDelta > 0) CrimsonContainer else EmeraldContainer,
                                 showDot = false,
                                 modifier = Modifier.weight(1f)
                             )
                             StatusPill(
-                                label = "أدلة ${formatDelta(diffSummary.evidenceDelta)}",
-                                color = SlateNoMatch,
-                                containerColor = SlateContainer,
+                                label = "عالية ${formatDelta(diffSummary.highDelta)}",
+                                color = if (diffSummary.highDelta > 0) AmberSoft else SlateNoMatch,
+                                containerColor = if (diffSummary.highDelta > 0) AmberContainer else SlateContainer,
                                 showDot = false,
                                 modifier = Modifier.weight(1f)
                             )
@@ -255,9 +257,9 @@ fun ReportsScreen(
                         Text(report.executiveSummary, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                         Spacer(modifier = Modifier.height(10.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            StatusPill("${report.matchCount} تطابق", EmeraldSoft, EmeraldContainer, showDot = false)
-                            StatusPill("${report.noMatchCount} غير مطابق", SlateNoMatch, SlateContainer, showDot = false)
-                            StatusPill("${report.insufficientCount} غير كافٍ", AmberSoft, AmberContainer, showDot = false)
+                            StatusPill("${report.matchCount} حرجة", CrimsonSoft, CrimsonContainer, showDot = false)
+                            StatusPill("${report.noMatchCount} عالية", AmberSoft, AmberContainer, showDot = false)
+                            StatusPill("${report.insufficientCount} متوسطة", CyanPulse, CyanContainer, showDot = false)
                         }
                     }
                 }
@@ -289,7 +291,7 @@ fun ReportsScreen(
                     CyberTextField(title, { title = it }, "عنوان التقرير", "مراجعة أصول المختبر")
                     CyberTextField(scope, { scope = it }, "النطاق المصرّح به (اختياري)", "شبكة الاختبار الداخلية")
                     Text(
-                        text = "سيتم تضمين جميع الأصول والأدلة وربطها وتحليل التعارضات وتقييمات CVE V2 تلقائياً محلياً.",
+                        text = "سيتم تضمين جميع الأصول والأدلة وربطها وتحليل التعارضات ونتائج الفحص والمخاطر تلقائياً محلياً.",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary
                     )

@@ -2,7 +2,6 @@ package com.example.domain.evidence
 
 import com.example.data.local.AssetEntity
 import com.example.data.local.EvidenceEntity
-import com.example.domain.cve.CpeParser
 
 data class ExtractedIndicator(
     val vendor: String,
@@ -32,7 +31,7 @@ data class UnifiedAnalysisSummary(
 
 /**
  * Local deterministic implementation of Asset Identity, Evidence Linking, and Evidence Graph correlation.
- * Operates completely offline with zero external API calls.
+ * Operates completely offline with zero external API calls or NVD dependency.
  */
 object UnifiedEvidenceEngine {
 
@@ -74,26 +73,44 @@ object UnifiedEvidenceEngine {
         "iis" to "internet_information_services"
     )
 
+    fun normalizeToken(value: String): String {
+        val cleaned = value.trim()
+            .lowercase()
+            .replace("\\", "")
+            .replace(Regex("[\\s\\-]+"), "_")
+            .replace(Regex("[^a-z0-9_.*]"), "")
+            .trim('_')
+        return if (cleaned == "-" || cleaned == "*" || cleaned == "any" || cleaned == "na") "" else cleaned
+    }
+
+    private fun normalizeVersion(value: String): String {
+        val cleaned = value.trim()
+        return if (cleaned == "-" || cleaned == "*" || cleaned.equals("any", true) || cleaned.equals("na", true)) "" else cleaned
+    }
+
     fun extractIdentity(rawText: String): ExtractedIndicator? {
         val trimmed = rawText.trim()
         if (trimmed.isEmpty()) return null
 
-        // Direct CPE parsing first
-        if (trimmed.contains("cpe:", ignoreCase = true)) {
-            val cpeStart = trimmed.indexOf("cpe:", ignoreCase = true)
+        if (trimmed.contains("cpe:2.3:", ignoreCase = true)) {
+            val cpeStart = trimmed.indexOf("cpe:2.3:", ignoreCase = true)
             val token = trimmed.substring(cpeStart).split(Regex("""\s+""")).firstOrNull().orEmpty()
-            CpeParser.parse(token)?.let { parsed ->
+            val parts = token.split(':')
+            if (parts.size >= 6) {
+                val vendor = normalizeToken(parts.getOrNull(3).orEmpty())
+                val product = normalizeToken(parts.getOrNull(4).orEmpty())
+                val version = normalizeVersion(parts.getOrNull(5).orEmpty())
                 return ExtractedIndicator(
-                    vendor = parsed.vendor,
-                    product = parsed.product,
-                    version = parsed.version,
-                    confidence = if (parsed.vendor.isNotBlank() && parsed.version.isNotBlank()) 92 else 65
+                    vendor = vendor,
+                    product = product,
+                    version = version,
+                    confidence = if (vendor.isNotBlank() && version.isNotBlank()) 92 else 65
                 )
             }
         }
 
         val match = serverSlashVersion.find(trimmed) ?: return null
-        val rawProd = CpeParser.normalizeToken(match.groupValues[1])
+        val rawProd = normalizeToken(match.groupValues[1])
         val rawVer = match.groupValues[2].trim()
         val vendor = knownVendorAliases[rawProd].orEmpty()
         val product = canonicalProductAliases[rawProd] ?: rawProd
@@ -134,7 +151,7 @@ object UnifiedEvidenceEngine {
             val conflicts = mutableListOf<String>()
             val links = mutableListOf<String>()
 
-            val baseVendor = CpeParser.normalizeToken(asset.vendor)
+            val baseVendor = normalizeToken(asset.vendor)
             val baseProduct = CpeParser.normalizeToken(asset.product)
             val baseVersion = asset.version.trim()
 
