@@ -17,14 +17,19 @@ import com.example.domain.cve.CveEvaluationResult
 import com.example.domain.cve.TargetIdentity
 import com.example.domain.evidence.UnifiedAnalysisSummary
 import com.example.domain.evidence.UnifiedEvidenceEngine
+import com.example.domain.network.AuthorizedSecurityScanner
 import com.example.domain.network.DnsLookupResult
 import com.example.domain.network.NetworkDiagnosticsProvider
 import com.example.domain.network.NetworkSnapshot
+import com.example.domain.network.PortFinding
+import com.example.domain.network.PortScanResult
+import com.example.domain.network.WebFingerprintResult
 import com.example.domain.nvd.NvdConnectionState
 import com.example.domain.nvd.NvdConnectionStatus
 import com.example.domain.nvd.NvdDatabaseManager
 import com.example.domain.nvd.NvdSearchHit
 import com.example.domain.report.ReportBuilder
+import com.example.domain.report.ReportDiffSummary
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -114,6 +119,18 @@ class CyberLabViewModel(application: Application) : AndroidViewModel(application
 
     private val _isDnsLoading = MutableStateFlow(false)
     val isDnsLoading: StateFlow<Boolean> = _isDnsLoading.asStateFlow()
+
+    private val _portScanResult = MutableStateFlow<PortScanResult?>(null)
+    val portScanResult: StateFlow<PortScanResult?> = _portScanResult.asStateFlow()
+
+    private val _isPortScanning = MutableStateFlow(false)
+    val isPortScanning: StateFlow<Boolean> = _isPortScanning.asStateFlow()
+
+    private val _webFingerprintResult = MutableStateFlow<WebFingerprintResult?>(null)
+    val webFingerprintResult: StateFlow<WebFingerprintResult?> = _webFingerprintResult.asStateFlow()
+
+    private val _isWebFingerprinting = MutableStateFlow(false)
+    val isWebFingerprinting: StateFlow<Boolean> = _isWebFingerprinting.asStateFlow()
 
     private val _toastMessage = MutableSharedFlow<String>()
     val toastMessage: SharedFlow<String> = _toastMessage.asSharedFlow()
@@ -267,7 +284,7 @@ class CyberLabViewModel(application: Application) : AndroidViewModel(application
 
         _cveLabState.value = CveLabUiState(isEvaluating = true)
         viewModelScope.launch {
-            val lookup = nvdManager.lookupAffectedRanges(vendor = vendor, product = product, limit = 25)
+            val lookup = nvdManager.lookupAffectedRanges(vendor = vendor, product = product, limit = 150)
             lookup.fold(
                 onSuccess = { rules ->
                     if (rules.isEmpty()) {
@@ -279,16 +296,17 @@ class CyberLabViewModel(application: Application) : AndroidViewModel(application
                     }
                     val target = TargetIdentity(vendor, product, version, targetCpe)
                     val results = rules.map { CveEngineV2.evaluate(target, it) }
+                        .sortedByDescending { it.riskScore }
                     _cveLabState.value = CveLabUiState(
                         isEvaluating = false,
                         latestResult = results.firstOrNull(),
                         batchResults = results,
                         lastError = null
                     )
-                    results.take(10).forEach { res ->
+                    results.take(25).forEach { res ->
                         repository.saveEvaluation(res.toEntity(asset, source = "NVD_SQLITE"))
                     }
-                    _toastMessage.emit("تم تقييم ${results.size} قاعدة من NVD وحفظ أحدث النتائج.")
+                    _toastMessage.emit("تم تقييم ${results.size} قاعدة من NVD (مرتبة حسب المخاطر) وحفظ أعلى 25 نتيجة.")
                 },
                 onFailure = { ex ->
                     _cveLabState.value = CveLabUiState(
@@ -399,6 +417,50 @@ class CyberLabViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun runPortScan(host: String, portsInput: String) {
+        if (host.isBlank()) return
+        _isPortScanning.value = true
+        viewModelScope.launch {
+            val ports = AuthorizedSecurityScanner.parsePortList(portsInput)
+            val result = AuthorizedSecurityScanner.scanPorts(host, ports)
+            _portScanResult.value = result
+            _isPortScanning.value = false
+            if (result.error == null) {
+                _toastMessage.emit("اكتمل فحص ${result.scannedCount} منفذ: ${result.openFindings.size} مفتوح.")
+            }
+        }
+    }
+
+    fun savePortFindingAsEvidence(host: String, finding: PortFinding) {
+        viewModelScope.launch {
+            repository.saveEvidence(AuthorizedSecurityScanner.portFindingToEvidence(host, finding))
+            _toastMessage.emit("تم حفظ نتيجة المنفذ TCP/${finding.port} كدليل تقني.")
+        }
+    }
+
+    fun runWebFingerprint(urlOrHost: String) {
+        if (urlOrHost.isBlank()) return
+        _isWebFingerprinting.value = true
+        viewModelScope.launch {
+            val result = AuthorizedSecurityScanner.fingerprintWeb(urlOrHost)
+            _webFingerprintResult.value = result
+            _isWebFingerprinting.value = false
+            if (result.error == null) {
+                _toastMessage.emit("تم تحليل بصمة الويب (HTTP ${result.statusCode}).")
+            }
+        }
+    }
+
+    fun saveWebFingerprintAsEvidence(result: WebFingerprintResult) {
+        val host = AuthorizedSecurityScanner.sanitizeHost(result.finalUrl.ifBlank { result.targetUrl })
+        val items = AuthorizedSecurityScanner.webResultToEvidence(host, result)
+        if (items.isEmpty()) return
+        viewModelScope.launch {
+            items.forEach { repository.saveEvidence(it) }
+            _toastMessage.emit("تم حفظ ${items.size} أدلة من بصمة الويب.")
+        }
+    }
+
     // --- Reports ---
     fun generateReport(title: String, scopeSummary: String) {
         viewModelScope.launch {
@@ -413,6 +475,41 @@ class CyberLabViewModel(application: Application) : AndroidViewModel(application
             repository.saveReport(report)
             _toastMessage.emit("تم إنشاء التقرير وحفظه محلياً.")
         }
+    }
+
+    fun exportReportHtml(uri: Uri, report: SecurityReportEntity) {
+        viewModelScope.launch {
+            val html = ReportBuilder.toHtml(report)
+            ReportBuilder.writeTextToUri(getApplication(), uri, html).fold(
+                onSuccess = { _toastMessage.emit("تم تصدير تقرير HTML بنجاح.") },
+                onFailure = { _toastMessage.emit(it.message ?: "تعذر تصدير HTML.") }
+            )
+        }
+    }
+
+    fun exportReportJson(uri: Uri, report: SecurityReportEntity) {
+        viewModelScope.launch {
+            val json = ReportBuilder.toJson(report)
+            ReportBuilder.writeTextToUri(getApplication(), uri, json).fold(
+                onSuccess = { _toastMessage.emit("تم تصدير تقرير JSON بنجاح.") },
+                onFailure = { _toastMessage.emit(it.message ?: "تعذر تصدير JSON.") }
+            )
+        }
+    }
+
+    fun exportReportPdf(uri: Uri, report: SecurityReportEntity) {
+        viewModelScope.launch {
+            ReportBuilder.writePdfToUri(getApplication(), uri, report).fold(
+                onSuccess = { _toastMessage.emit("تم تصدير تقرير PDF بنجاح.") },
+                onFailure = { _toastMessage.emit(it.message ?: "تعذر تصدير PDF.") }
+            )
+        }
+    }
+
+    fun computeLatestReportDiff(): ReportDiffSummary? {
+        val list = reports.value
+        if (list.size < 2) return null
+        return ReportBuilder.compareReports(list[0], list[1])
     }
 
     fun deleteReport(id: Long) {
@@ -443,7 +540,11 @@ class CyberLabViewModel(application: Application) : AndroidViewModel(application
             confidenceScore = confidenceScore,
             severity = severity,
             source = source,
-            reasoningTrace = formatTrace()
+            reasoningTrace = buildString {
+                val cvssLabel = cvssScore?.let { " | CVSS ${String.format(java.util.Locale.US, "%.1f", it)}" }.orEmpty()
+                appendLine("مؤشر المخاطر: $riskScore/100 ($riskLevel)$cvssLabel")
+                append(formatTrace())
+            }
         )
     }
 }

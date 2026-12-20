@@ -416,22 +416,26 @@ fun DashboardScreen(
 
                     EngineStatusRow(
                         name = "جسر Android SAF / SQLite",
-                        detail = "فتح مباشر عبر ParcelFileDescriptor + Os.pread",
+                        detail = if (nvdState.status == NvdConnectionStatus.READY || nvdState.status == NvdConnectionStatus.SCHEMA_PARTIAL) {
+                            "${nvdState.schemaMode.labelAr} · فهارس: ${nvdState.totalIndexes} · FTS5: ${nvdState.fts5Tables.size}"
+                        } else {
+                            "فتح مباشر عبر ParcelFileDescriptor + دعم JOIN وCVSS"
+                        },
                         status = if (nvdState.status == NvdConnectionStatus.READY) "جاهز" else "انتظار",
                         isActive = nvdState.status == NvdConnectionStatus.READY,
                         onClick = { onNavigate(CyberTab.NVD) }
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     EngineStatusRow(
-                        name = "محرك CVE V2",
-                        detail = "محلل CPE 2.2/2.3 ومقارن نطاق الإصدارات",
+                        name = "محرك CVE V2 المحافظ",
+                        detail = "CPE 2.2/2.3 · منطق AND/OR · CVSS ومؤشر المخاطر",
                         status = "نشط",
                         isActive = true,
                         onClick = { onNavigate(CyberTab.CVE) }
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     EngineStatusRow(
-                        name = "محرك ربط الأدلة والهوية",
+                        name = "محرك ربط الأدلة (قواعد حتمية)",
                         detail = "تعارضات مرصودة: ${unifiedSummary.totalConflicts} · متوسط الثقة: ${unifiedSummary.averageConfidence}%",
                         status = "نشط",
                         isActive = true,
@@ -439,8 +443,8 @@ fun DashboardScreen(
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     EngineStatusRow(
-                        name = "تشخيص الشبكة الآمن",
-                        detail = "${networkSnapshot.transportLabel} · DNS: ${networkSnapshot.dnsServers.size}",
+                        name = "فحص المنافذ وبصمة الويب",
+                        detail = "Kotlin Sockets/HTTP/TLS (للأهداف المصرّح بها فقط) · ${networkSnapshot.transportLabel}",
                         status = if (networkSnapshot.isConnected) "متصل" else "غير متصل",
                         isActive = networkSnapshot.isConnected,
                         onClick = { onNavigate(CyberTab.ASSETS) }

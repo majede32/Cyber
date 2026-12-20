@@ -116,6 +116,10 @@ private fun CyberLabApp(viewModel: CyberLabViewModel) {
     val networkSnapshot by viewModel.networkSnapshot.collectAsStateWithLifecycle()
     val dnsResult by viewModel.dnsResult.collectAsStateWithLifecycle()
     val isDnsLoading by viewModel.isDnsLoading.collectAsStateWithLifecycle()
+    val portScanResult by viewModel.portScanResult.collectAsStateWithLifecycle()
+    val isPortScanning by viewModel.isPortScanning.collectAsStateWithLifecycle()
+    val webFingerprintResult by viewModel.webFingerprintResult.collectAsStateWithLifecycle()
+    val isWebFingerprinting by viewModel.isWebFingerprinting.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -279,6 +283,10 @@ private fun CyberLabApp(viewModel: CyberLabViewModel) {
                             networkSnapshot = networkSnapshot,
                             dnsResult = dnsResult,
                             isDnsLoading = isDnsLoading,
+                            portScanResult = portScanResult,
+                            isPortScanning = isPortScanning,
+                            webFingerprintResult = webFingerprintResult,
+                            isWebFingerprinting = isWebFingerprinting,
                             onAddAsset = { n, t, ty, v, p, ver, cpe, no ->
                                 viewModel.addAsset(n, t, ty, v, p, ver, cpe, no)
                             },
@@ -288,7 +296,11 @@ private fun CyberLabApp(viewModel: CyberLabViewModel) {
                             },
                             onDeleteEvidence = { viewModel.deleteEvidence(it) },
                             onRefreshNetwork = { viewModel.refreshNetworkSnapshot() },
-                            onLookupDns = { viewModel.runDnsLookup(it) }
+                            onLookupDns = { viewModel.runDnsLookup(it) },
+                            onRunPortScan = { host, ports -> viewModel.runPortScan(host, ports) },
+                            onSavePortEvidence = { host, pf -> viewModel.savePortFindingAsEvidence(host, pf) },
+                            onRunWebFingerprint = { url -> viewModel.runWebFingerprint(url) },
+                            onSaveWebEvidence = { fp -> viewModel.saveWebFingerprintAsEvidence(fp) }
                         )
 
                         CyberTab.REPORTS -> ReportsScreen(
@@ -296,6 +308,9 @@ private fun CyberLabApp(viewModel: CyberLabViewModel) {
                             onGenerateReport = { title, scope ->
                                 viewModel.generateReport(title, scope)
                             },
+                            onExportHtml = { uri, report -> viewModel.exportReportHtml(uri, report) },
+                            onExportJson = { uri, report -> viewModel.exportReportJson(uri, report) },
+                            onExportPdf = { uri, report -> viewModel.exportReportPdf(uri, report) },
                             onDeleteReport = { viewModel.deleteReport(it) }
                         )
                     }

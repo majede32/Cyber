@@ -252,6 +252,18 @@ fun NvdVaultScreen(
                         KeyValueMonoRow("SQLite Header", if (nvdState.sqliteHeaderValid) "VALID (format 3)" else "UNVERIFIED")
                         Spacer(modifier = Modifier.height(6.dp))
                         KeyValueMonoRow("Access Mode", if (nvdState.readOnlyConfirmed) "OPEN_READONLY (0 B copied)" else "PENDING")
+                        Spacer(modifier = Modifier.height(6.dp))
+                        KeyValueMonoRow("Schema Mode", nvdState.schemaMode.labelAr)
+                        nvdState.activeRangeTable?.let {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            KeyValueMonoRow("Range Table", it)
+                        }
+                        nvdState.cvssTableName?.let {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            KeyValueMonoRow("CVSS Table", it)
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        KeyValueMonoRow("Indexes / FTS5", "${nvdState.totalIndexes} idx · ${nvdState.fts5Tables.size} FTS5")
                         if (nvdState.vulnerabilityCountEstimate != null) {
                             Spacer(modifier = Modifier.height(6.dp))
                             KeyValueMonoRow("vulnerabilities (max rowid)", nvdState.vulnerabilityCountEstimate.toString())
@@ -301,7 +313,11 @@ fun NvdVaultScreen(
                         SectionHeader(
                             title = "بحث مباشر في قاعدة NVD",
                             icon = Icons.Outlined.Search,
-                            subtitle = "استعلام SQLite آمن ومُعامل (Parameterized) بحد أقصى 40 نتيجة"
+                            subtitle = if (nvdState.fts5Tables.isNotEmpty()) {
+                                "بحث FTS5 سريع ومُعامل مع ربط تلقائي لدرجات CVSS (حتى 50 نتيجة)"
+                            } else {
+                                "استعلام SQLite مُعامل يدعم بادئة CVE المفهرسة وربط CVSS (حتى 50 نتيجة)"
+                            }
                         )
                         Spacer(modifier = Modifier.height(10.dp))
                         OutlinedTextField(

@@ -1,6 +1,7 @@
 package com.example.domain.cve
 
 import kotlin.math.max
+import kotlin.math.roundToInt
 
 enum class CveVerdict(val code: String, val labelAr: String) {
     MATCH("MATCH", "تطابق موثوق"),
@@ -12,6 +13,11 @@ enum class CveVerdict(val code: String, val labelAr: String) {
             entries.firstOrNull { it.code.equals(code, ignoreCase = true) }
                 ?: INSUFFICIENT_EVIDENCE
     }
+}
+
+enum class MatchOperator {
+    AND,
+    OR
 }
 
 data class ParsedCpe(
@@ -34,7 +40,18 @@ data class AffectedRangeRule(
     val versionEndIncluding: String? = null,
     val versionEndExcluding: String? = null,
     val severity: String = "UNKNOWN",
-    val summary: String = ""
+    val summary: String = "",
+    val cvssScore: Double? = null,
+    val cvssVector: String = "",
+    val nodeOperator: String = "OR",
+    val nodeId: String = ""
+)
+
+data class CpeApplicabilityNode(
+    val operator: MatchOperator = MatchOperator.OR,
+    val negate: Boolean = false,
+    val rules: List<AffectedRangeRule> = emptyList(),
+    val children: List<CpeApplicabilityNode> = emptyList()
 )
 
 data class TargetIdentity(
@@ -59,7 +76,12 @@ data class CveEvaluationResult(
     val ruleVendor: String,
     val ruleProduct: String,
     val versionRangeDescription: String,
-    val steps: List<EvaluationStep>
+    val steps: List<EvaluationStep>,
+    val cvssScore: Double? = null,
+    val cvssVector: String = "",
+    val riskScore: Int = 0, // 0..100 conservative risk index
+    val riskLevel: String = "NONE", // CRITICAL, HIGH, MEDIUM, LOW, REVIEW, NONE
+    val summary: String = ""
 ) {
     fun formatTrace(): String = buildString {
         steps.forEachIndexed { idx, step ->
@@ -70,6 +92,73 @@ data class CveEvaluationResult(
             }
             append("${idx + 1}. $marker ${step.title}: ${step.detail}")
             if (idx < steps.lastIndex) append('\n')
+        }
+    }
+}
+
+object RiskScorer {
+    fun severityFromCvss(score: Double?): String {
+        if (score == null) return "UNKNOWN"
+        return when {
+            score >= 9.0 -> "CRITICAL"
+            score >= 7.0 -> "HIGH"
+            score >= 4.0 -> "MEDIUM"
+            score > 0.0 -> "LOW"
+            else -> "NONE"
+        }
+    }
+
+    fun normalizeSeverity(rawSeverity: String, cvssScore: Double?): String {
+        val upper = rawSeverity.trim().uppercase()
+        return if (upper.isNotBlank() && upper != "UNKNOWN") {
+            upper
+        } else {
+            severityFromCvss(cvssScore)
+        }
+    }
+
+    fun baseScoreFromSeverity(severity: String, cvssScore: Double?): Double {
+        if (cvssScore != null && cvssScore in 0.0..10.0) return cvssScore
+        return when (severity.uppercase()) {
+            "CRITICAL" -> 9.5
+            "HIGH" -> 7.8
+            "MEDIUM" -> 5.5
+            "LOW" -> 2.8
+            "NONE" -> 0.0
+            else -> 5.0
+        }
+    }
+
+    /**
+     * Conservative Risk Index (0..100):
+     * - NO_MATCH => 0 (NONE)
+     * - INSUFFICIENT_EVIDENCE => capped review score (REVIEW) so analysts triage without false alarm
+     * - MATCH => CVSS/severity base scaled by confidence
+     */
+    fun compute(
+        verdict: CveVerdict,
+        severity: String,
+        cvssScore: Double?,
+        confidenceScore: Int
+    ): Pair<Int, String> {
+        val conf = confidenceScore.coerceIn(0, 100) / 100.0
+        val base100 = baseScoreFromSeverity(severity, cvssScore) * 10.0
+        return when (verdict) {
+            CveVerdict.NO_MATCH -> 0 to "NONE"
+            CveVerdict.INSUFFICIENT_EVIDENCE -> {
+                val reviewScore = (base100 * 0.35 * (0.4 + 0.6 * conf)).roundToInt().coerceIn(5, 45)
+                reviewScore to "REVIEW"
+            }
+            CveVerdict.MATCH -> {
+                val score = (base100 * (0.65 + 0.35 * conf)).roundToInt().coerceIn(1, 100)
+                val level = when {
+                    score >= 85 -> "CRITICAL"
+                    score >= 65 -> "HIGH"
+                    score >= 40 -> "MEDIUM"
+                    else -> "LOW"
+                }
+                score to level
+            }
         }
     }
 }
@@ -154,36 +243,59 @@ object CpeParser {
 }
 
 object VersionComparator {
-    private val versionPattern = Regex("""^v?(\d+(?:\.\d+)*)(?:([a-zA-Z]+)(\d*))?(?:[-+_~.].*)?$""")
+    private val versionPattern = Regex(
+        """^v?(\d+(?:\.\d+)*)(?:[-._~]?((?:alpha|beta|rc|pre|dev|snapshot|patch|pl|a|b|p))[-._]?(\d*(?:\.\d+)*))?(.*)$""",
+        RegexOption.IGNORE_CASE
+    )
+    private val distroSuffixPattern = Regex(
+        """(ubuntu[\d.]*|debian[\d.]*|deb\d+u\d+|~bpo\d+|~deb\d+|~esm\d+|\.el\d+(?:_\d+)?|\.fc\d+|\.rhel\d+|alpine|kali\d*|-r\d+\b|\+ds\d*|\+dfsg\d*)""",
+        RegexOption.IGNORE_CASE
+    )
 
     data class ParsedVersion(
         val segments: List<Int>,
-        val stageRank: Int, // -3 alpha, -2 beta, -1 rc, 0 release, 1 patch (pN)
-        val stageNumber: Int,
-        val hasDistroSuffix: Boolean
+        val stageRank: Int, // -5 dev, -4 snapshot, -3 alpha, -2 beta, -1 rc/pre, 0 release, 1 patch (pN/plN)
+        val stageNumbers: List<Int>,
+        val hasDistroSuffix: Boolean,
+        val distroSuffixMatch: String = "",
+        val isPreRelease: Boolean = stageRank < 0
     )
 
     fun parse(raw: String): ParsedVersion? {
-        val trimmed = raw.trim()
+        val trimmed = raw.trim().substringBefore('+')
         if (trimmed.isEmpty()) return null
         val match = versionPattern.matchEntire(trimmed) ?: return null
         val segments = match.groupValues[1].split('.').mapNotNull { it.toIntOrNull() }
         if (segments.isEmpty()) return null
 
         val stageText = match.groupValues[2].lowercase()
-        val stageNum = match.groupValues[3].toIntOrNull() ?: 0
-        val stageRank = when {
-            stageText.isEmpty() -> 0
-            stageText in listOf("a", "alpha") -> -3
-            stageText in listOf("b", "beta") -> -2
-            stageText in listOf("rc", "pre") -> -1
-            stageText in listOf("p", "patch", "pl") -> 1
+        val stageNumStr = match.groupValues[3]
+        val stageNumbers = if (stageNumStr.isNotBlank()) {
+            stageNumStr.split('.').mapNotNull { it.toIntOrNull() }
+        } else {
+            emptyList()
+        }
+        val stageRank = when (stageText) {
+            "dev" -> -5
+            "snapshot" -> -4
+            "a", "alpha" -> -3
+            "b", "beta" -> -2
+            "rc", "pre" -> -1
+            "p", "patch", "pl" -> 1
+            "" -> 0
             else -> 0
         }
-        val hasDistroSuffix = Regex("""ubuntu|debian|deb|el\d|fc\d|alpine|kali""", RegexOption.IGNORE_CASE)
-            .containsMatchIn(trimmed)
+        val distroMatch = distroSuffixPattern.find(raw.trim())
+        val hasDistroSuffix = distroMatch != null
 
-        return ParsedVersion(segments, stageRank, stageNum, hasDistroSuffix)
+        return ParsedVersion(
+            segments = segments,
+            stageRank = stageRank,
+            stageNumbers = stageNumbers,
+            hasDistroSuffix = hasDistroSuffix,
+            distroSuffixMatch = distroMatch?.value.orEmpty(),
+            isPreRelease = stageRank < 0
+        )
     }
 
     /** Returns null if either version cannot be reliably parsed. */
@@ -198,18 +310,25 @@ object VersionComparator {
             if (l != r) return l.compareTo(r)
         }
         if (left.stageRank != right.stageRank) return left.stageRank.compareTo(right.stageRank)
-        return left.stageNumber.compareTo(right.stageNumber)
+        val maxStage = max(left.stageNumbers.size, right.stageNumbers.size)
+        for (i in 0 until maxStage) {
+            val l = left.stageNumbers.getOrElse(i) { 0 }
+            val r = right.stageNumbers.getOrElse(i) { 0 }
+            if (l != r) return l.compareTo(r)
+        }
+        return 0
     }
 }
 
 object CveEngineV2 {
 
     /**
-     * Conservative identity + version evaluation.
+     * Conservative identity + version evaluation with CVSS risk propagation.
      * Similarity between product names alone is NEVER treated as a vulnerability match.
      */
     fun evaluate(targetInput: TargetIdentity, rule: AffectedRangeRule): CveEvaluationResult {
         val steps = mutableListOf<EvaluationStep>()
+        val resolvedSeverity = RiskScorer.normalizeSeverity(rule.severity, rule.cvssScore)
 
         val parsedTargetCpe = if (targetInput.rawCpe.isNotBlank()) CpeParser.parse(targetInput.rawCpe) else null
         val targetVendor = CpeParser.normalizeToken(
@@ -233,6 +352,29 @@ object CveEngineV2 {
             rawCpe = targetInput.rawCpe.trim()
         )
 
+        fun buildResult(
+            verdict: CveVerdict,
+            confidence: Int
+        ): CveEvaluationResult {
+            val (riskScore, riskLevel) = RiskScorer.compute(verdict, resolvedSeverity, rule.cvssScore, confidence)
+            return CveEvaluationResult(
+                cveId = rule.cveId.ifBlank { "RULE-UNSPECIFIED" },
+                verdict = verdict,
+                confidenceScore = confidence,
+                severity = resolvedSeverity,
+                targetNormalized = normalizedTarget,
+                ruleVendor = ruleVendor,
+                ruleProduct = ruleProduct,
+                versionRangeDescription = rangeDesc,
+                steps = steps,
+                cvssScore = rule.cvssScore,
+                cvssVector = rule.cvssVector,
+                riskScore = riskScore,
+                riskLevel = riskLevel,
+                summary = rule.summary
+            )
+        }
+
         // Step 1: Product Identity (strict — no fuzzy matching as proof!)
         if (targetProduct.isBlank() || ruleProduct.isBlank()) {
             steps.add(
@@ -242,17 +384,7 @@ object CveEngineV2 {
                     detail = "اسم المنتج غير مكتمل في الهدف أو قاعدة الثغرة."
                 )
             )
-            return CveEvaluationResult(
-                cveId = rule.cveId.ifBlank { "RULE-UNSPECIFIED" },
-                verdict = CveVerdict.INSUFFICIENT_EVIDENCE,
-                confidenceScore = 15,
-                severity = rule.severity.uppercase(),
-                targetNormalized = normalizedTarget,
-                ruleVendor = ruleVendor,
-                ruleProduct = ruleProduct,
-                versionRangeDescription = rangeDesc,
-                steps = steps
-            )
+            return buildResult(CveVerdict.INSUFFICIENT_EVIDENCE, 15)
         }
 
         if (targetProduct != ruleProduct) {
@@ -265,17 +397,7 @@ object CveEngineV2 {
                         detail = "تشابه جزئي فقط ('$targetProduct' مقابل '$ruleProduct') — لا يُعد دليلاً كافياً وفق السياسة المحافظة."
                     )
                 )
-                return CveEvaluationResult(
-                    cveId = rule.cveId.ifBlank { "RULE-UNSPECIFIED" },
-                    verdict = CveVerdict.INSUFFICIENT_EVIDENCE,
-                    confidenceScore = 30,
-                    severity = rule.severity.uppercase(),
-                    targetNormalized = normalizedTarget,
-                    ruleVendor = ruleVendor,
-                    ruleProduct = ruleProduct,
-                    versionRangeDescription = rangeDesc,
-                    steps = steps
-                )
+                return buildResult(CveVerdict.INSUFFICIENT_EVIDENCE, 30)
             } else {
                 steps.add(
                     EvaluationStep(
@@ -284,17 +406,7 @@ object CveEngineV2 {
                         detail = "المنتج مختلف ('$targetProduct' != '$ruleProduct')."
                     )
                 )
-                return CveEvaluationResult(
-                    cveId = rule.cveId.ifBlank { "RULE-UNSPECIFIED" },
-                    verdict = CveVerdict.NO_MATCH,
-                    confidenceScore = 95,
-                    severity = rule.severity.uppercase(),
-                    targetNormalized = normalizedTarget,
-                    ruleVendor = ruleVendor,
-                    ruleProduct = ruleProduct,
-                    versionRangeDescription = rangeDesc,
-                    steps = steps
-                )
+                return buildResult(CveVerdict.NO_MATCH, 95)
             }
         }
 
@@ -341,17 +453,7 @@ object CveEngineV2 {
         }
 
         if (vendorVerified == false) {
-            return CveEvaluationResult(
-                cveId = rule.cveId.ifBlank { "RULE-UNSPECIFIED" },
-                verdict = CveVerdict.NO_MATCH,
-                confidenceScore = 92,
-                severity = rule.severity.uppercase(),
-                targetNormalized = normalizedTarget,
-                ruleVendor = ruleVendor,
-                ruleProduct = ruleProduct,
-                versionRangeDescription = rangeDesc,
-                steps = steps
-            )
+            return buildResult(CveVerdict.NO_MATCH, 92)
         }
 
         // Step 3: Version check
@@ -363,17 +465,7 @@ object CveEngineV2 {
                     detail = "لا يوجد إصدار محدد للهدف؛ لا يمكن الجزم بالتأثر."
                 )
             )
-            return CveEvaluationResult(
-                cveId = rule.cveId.ifBlank { "RULE-UNSPECIFIED" },
-                verdict = CveVerdict.INSUFFICIENT_EVIDENCE,
-                confidenceScore = if (vendorVerified == true) 45 else 30,
-                severity = rule.severity.uppercase(),
-                targetNormalized = normalizedTarget,
-                ruleVendor = ruleVendor,
-                ruleProduct = ruleProduct,
-                versionRangeDescription = rangeDesc,
-                steps = steps
-            )
+            return buildResult(CveVerdict.INSUFFICIENT_EVIDENCE, if (vendorVerified == true) 45 else 30)
         }
 
         val parsedTargetVersion = VersionComparator.parse(targetVersion)
@@ -385,45 +477,46 @@ object CveEngineV2 {
                     detail = "صيغة الإصدار '$targetVersion' غير قياسية ولا تسمح بمقارنة رقمية موثوقة."
                 )
             )
-            return CveEvaluationResult(
-                cveId = rule.cveId.ifBlank { "RULE-UNSPECIFIED" },
-                verdict = CveVerdict.INSUFFICIENT_EVIDENCE,
-                confidenceScore = 35,
-                severity = rule.severity.uppercase(),
-                targetNormalized = normalizedTarget,
-                ruleVendor = ruleVendor,
-                ruleProduct = ruleProduct,
-                versionRangeDescription = rangeDesc,
-                steps = steps
+            return buildResult(CveVerdict.INSUFFICIENT_EVIDENCE, 35)
+        }
+
+        if (parsedTargetVersion.isPreRelease) {
+            steps.add(
+                EvaluationStep(
+                    title = "تصنيف الإصدار المسبق",
+                    passed = null,
+                    detail = "الإصدار '$targetVersion' نسخة تجريبية/مسبقة (pre-release)؛ يتم الترتيب قبل الإصدار المستقر المقابل مع الحذر في التفسير."
+                )
             )
         }
 
-        val hasExact = !rule.exactVersion.isNullOrBlank()
-        val hasBounds = listOf(
-            rule.versionStartIncluding,
-            rule.versionStartExcluding,
-            rule.versionEndIncluding,
-            rule.versionEndExcluding
-        ).any { !it.isNullOrBlank() }
+        val exactNorm = rule.exactVersion?.let { CpeParser.normalizeVersionToken(it) }?.takeIf { it.isNotBlank() }
+        val startInc = rule.versionStartIncluding?.let { CpeParser.normalizeVersionToken(it) }?.takeIf { it.isNotBlank() }
+        val startExc = rule.versionStartExcluding?.let { CpeParser.normalizeVersionToken(it) }?.takeIf { it.isNotBlank() }
+        val endInc = rule.versionEndIncluding?.let { CpeParser.normalizeVersionToken(it) }?.takeIf { it.isNotBlank() }
+        val endExc = rule.versionEndExcluding?.let { CpeParser.normalizeVersionToken(it) }?.takeIf { it.isNotBlank() }
+
+        val hasExact = exactNorm != null
+        val hasBounds = listOf(startInc, startExc, endInc, endExc).any { it != null }
 
         if (!hasExact && !hasBounds) {
             steps.add(
                 EvaluationStep(
                     title = "نطاق الإصدارات المتأثرة",
                     passed = null,
-                    detail = "القاعدة لا تحدد إصداراً دقيقاً أو حدود نطاق واضحة."
+                    detail = "القاعدة غير محددة الحدود (* أو فارغة)؛ يُرفض التطابق التلقائي لمنع الإنذارات الكاذبة."
                 )
             )
-            return CveEvaluationResult(
-                cveId = rule.cveId.ifBlank { "RULE-UNSPECIFIED" },
-                verdict = CveVerdict.INSUFFICIENT_EVIDENCE,
-                confidenceScore = 35,
-                severity = rule.severity.uppercase(),
-                targetNormalized = normalizedTarget,
-                ruleVendor = ruleVendor,
-                ruleProduct = ruleProduct,
-                versionRangeDescription = rangeDesc,
-                steps = steps
+            return buildResult(CveVerdict.INSUFFICIENT_EVIDENCE, 35)
+        }
+
+        if (hasBounds && startInc == null && startExc == null) {
+            steps.add(
+                EvaluationStep(
+                    title = "الحد الأدنى للنطاق",
+                    passed = null,
+                    detail = "الحد الأدنى مفتوح (غير محدد)؛ المقارنة تعتمد على الحد الأقصى فقط."
+                )
             )
         }
 
@@ -431,144 +524,89 @@ object CveEngineV2 {
         var indeterminate = false
 
         if (hasExact) {
-            val cmp = VersionComparator.compare(targetVersion, rule.exactVersion!!)
+            val cmp = VersionComparator.compare(targetVersion, exactNorm!!)
             if (cmp == null) {
                 indeterminate = true
-                steps.add(
-                    EvaluationStep(
-                        title = "مقارنة الإصدار المطابق",
-                        passed = null,
-                        detail = "تعذر تحليل الإصدار المرجعي '${rule.exactVersion}'."
-                    )
-                )
+                steps.add(EvaluationStep("مقارنة الإصدار المطابق", null, "تعذر تحليل الإصدار المرجعي '$exactNorm'."))
             } else if (cmp == 0) {
-                steps.add(
-                    EvaluationStep(
-                        title = "مقارنة الإصدار المطابق",
-                        passed = true,
-                        detail = "الإصدار $targetVersion يطابق الإصدار المتأثر ${rule.exactVersion}."
-                    )
-                )
+                steps.add(EvaluationStep("مقارنة الإصدار المطابق", true, "الإصدار $targetVersion يطابق الإصدار المتأثر $exactNorm."))
             } else {
                 inside = false
-                steps.add(
-                    EvaluationStep(
-                        title = "مقارنة الإصدار المطابق",
-                        passed = false,
-                        detail = "الإصدار $targetVersion لا يساوي ${rule.exactVersion}."
-                    )
-                )
+                steps.add(EvaluationStep("مقارنة الإصدار المطابق", false, "الإصدار $targetVersion لا يساوي $exactNorm."))
             }
         }
 
-        if (inside && !indeterminate && hasBounds) {
-            rule.versionStartIncluding?.takeIf { it.isNotBlank() }?.let { bound ->
-                val cmp = VersionComparator.compare(targetVersion, bound)
-                if (cmp == null) {
-                    indeterminate = true
-                    steps.add(EvaluationStep("الحد الأدنى (>=)", null, "تعذر مقارنة $targetVersion مع $bound."))
-                } else if (cmp < 0) {
-                    inside = false
-                    steps.add(EvaluationStep("الحد الأدنى (>=)", false, "$targetVersion أقدم من الحد الأدنى $bound."))
-                } else {
-                    steps.add(EvaluationStep("الحد الأدنى (>=)", true, "$targetVersion >= $bound."))
-                }
+        if (inside && !indeterminate && startInc != null) {
+            val cmp = VersionComparator.compare(targetVersion, startInc)
+            if (cmp == null) {
+                indeterminate = true
+                steps.add(EvaluationStep("الحد الأدنى (>=)", null, "تعذر مقارنة $targetVersion مع $startInc."))
+            } else if (cmp < 0) {
+                inside = false
+                steps.add(EvaluationStep("الحد الأدنى (>=)", false, "$targetVersion أقدم من الحد الأدنى $startInc."))
+            } else {
+                steps.add(EvaluationStep("الحد الأدنى (>=)", true, "$targetVersion >= $startInc."))
             }
         }
 
-        if (inside && !indeterminate && hasBounds) {
-            rule.versionStartExcluding?.takeIf { it.isNotBlank() }?.let { bound ->
-                val cmp = VersionComparator.compare(targetVersion, bound)
-                if (cmp == null) {
-                    indeterminate = true
-                    steps.add(EvaluationStep("الحد الأدنى (>)", null, "تعذر مقارنة $targetVersion مع $bound."))
-                } else if (cmp <= 0) {
-                    inside = false
-                    steps.add(EvaluationStep("الحد الأدنى (>)", false, "$targetVersion ليس أحدث من $bound."))
-                } else {
-                    steps.add(EvaluationStep("الحد الأدنى (>)", true, "$targetVersion > $bound."))
-                }
+        if (inside && !indeterminate && startExc != null) {
+            val cmp = VersionComparator.compare(targetVersion, startExc)
+            if (cmp == null) {
+                indeterminate = true
+                steps.add(EvaluationStep("الحد الأدنى (>)", null, "تعذر مقارنة $targetVersion مع $startExc."))
+            } else if (cmp <= 0) {
+                inside = false
+                steps.add(EvaluationStep("الحد الأدنى (>)", false, "$targetVersion ليس أحدث من $startExc."))
+            } else {
+                steps.add(EvaluationStep("الحد الأدنى (>)", true, "$targetVersion > $startExc."))
             }
         }
 
-        if (inside && !indeterminate && hasBounds) {
-            rule.versionEndIncluding?.takeIf { it.isNotBlank() }?.let { bound ->
-                val cmp = VersionComparator.compare(targetVersion, bound)
-                if (cmp == null) {
-                    indeterminate = true
-                    steps.add(EvaluationStep("الحد الأقصى (<=)", null, "تعذر مقارنة $targetVersion مع $bound."))
-                } else if (cmp > 0) {
-                    inside = false
-                    steps.add(EvaluationStep("الحد الأقصى (<=)", false, "$targetVersion أحدث من الحد الأقصى المتأثر $bound."))
-                } else {
-                    steps.add(EvaluationStep("الحد الأقصى (<=)", true, "$targetVersion <= $bound."))
-                }
+        if (inside && !indeterminate && endInc != null) {
+            val cmp = VersionComparator.compare(targetVersion, endInc)
+            if (cmp == null) {
+                indeterminate = true
+                steps.add(EvaluationStep("الحد الأقصى (<=)", null, "تعذر مقارنة $targetVersion مع $endInc."))
+            } else if (cmp > 0) {
+                inside = false
+                steps.add(EvaluationStep("الحد الأقصى (<=)", false, "$targetVersion أحدث من الحد الأقصى المتأثر $endInc."))
+            } else {
+                steps.add(EvaluationStep("الحد الأقصى (<=)", true, "$targetVersion <= $endInc."))
             }
         }
 
-        if (inside && !indeterminate && hasBounds) {
-            rule.versionEndExcluding?.takeIf { it.isNotBlank() }?.let { bound ->
-                val cmp = VersionComparator.compare(targetVersion, bound)
-                if (cmp == null) {
-                    indeterminate = true
-                    steps.add(EvaluationStep("الحد الأقصى (<)", null, "تعذر مقارنة $targetVersion مع $bound."))
-                } else if (cmp >= 0) {
-                    inside = false
-                    steps.add(EvaluationStep("الحد الأقصى (<)", false, "$targetVersion يبلغ أو يتجاوز الإصدار المصحّح $bound."))
-                } else {
-                    steps.add(EvaluationStep("الحد الأقصى (<)", true, "$targetVersion < $bound."))
-                }
+        if (inside && !indeterminate && endExc != null) {
+            val cmp = VersionComparator.compare(targetVersion, endExc)
+            if (cmp == null) {
+                indeterminate = true
+                steps.add(EvaluationStep("الحد الأقصى (<)", null, "تعذر مقارنة $targetVersion مع $endExc."))
+            } else if (cmp >= 0) {
+                inside = false
+                steps.add(EvaluationStep("الحد الأقصى (<)", false, "$targetVersion يبلغ أو يتجاوز الإصدار المصحّح $endExc."))
+            } else {
+                steps.add(EvaluationStep("الحد الأقصى (<)", true, "$targetVersion < $endExc."))
             }
         }
 
         if (indeterminate) {
-            return CveEvaluationResult(
-                cveId = rule.cveId.ifBlank { "RULE-UNSPECIFIED" },
-                verdict = CveVerdict.INSUFFICIENT_EVIDENCE,
-                confidenceScore = 40,
-                severity = rule.severity.uppercase(),
-                targetNormalized = normalizedTarget,
-                ruleVendor = ruleVendor,
-                ruleProduct = ruleProduct,
-                versionRangeDescription = rangeDesc,
-                steps = steps
-            )
+            return buildResult(CveVerdict.INSUFFICIENT_EVIDENCE, 40)
         }
 
         if (!inside) {
-            return CveEvaluationResult(
-                cveId = rule.cveId.ifBlank { "RULE-UNSPECIFIED" },
-                verdict = CveVerdict.NO_MATCH,
-                confidenceScore = if (vendorVerified == true) 94 else 82,
-                severity = rule.severity.uppercase(),
-                targetNormalized = normalizedTarget,
-                ruleVendor = ruleVendor,
-                ruleProduct = ruleProduct,
-                versionRangeDescription = rangeDesc,
-                steps = steps
-            )
+            return buildResult(CveVerdict.NO_MATCH, if (vendorVerified == true) 94 else 82)
         }
 
         // If distro backport suffix is present, stay conservative!
         if (parsedTargetVersion.hasDistroSuffix) {
+            val suffixLabel = parsedTargetVersion.distroSuffixMatch.ifBlank { "distro" }
             steps.add(
                 EvaluationStep(
                     title = "تحقق ترقيعات التوزيعة",
                     passed = null,
-                    detail = "تم رصد لاحقة توزيعة (مثل ubuntu/debian) قد تحتوي ترقيعاً خلفياً؛ النتيجة تحتاج تحققاً إضافياً."
+                    detail = "تم رصد لاحقة توزيعة ($suffixLabel) قد تحتوي ترقيعاً خلفياً (backport)؛ النتيجة تبقى للمراجعة لمنع الإنذارات الكاذبة."
                 )
             )
-            return CveEvaluationResult(
-                cveId = rule.cveId.ifBlank { "RULE-UNSPECIFIED" },
-                verdict = CveVerdict.INSUFFICIENT_EVIDENCE,
-                confidenceScore = 58,
-                severity = rule.severity.uppercase(),
-                targetNormalized = normalizedTarget,
-                ruleVendor = ruleVendor,
-                ruleProduct = ruleProduct,
-                versionRangeDescription = rangeDesc,
-                steps = steps
-            )
+            return buildResult(CveVerdict.INSUFFICIENT_EVIDENCE, 58)
         }
 
         if (vendorVerified != true) {
@@ -579,39 +617,80 @@ object CveEngineV2 {
                     detail = "تطابق المنتج والإصدار لكن المورّد غير مؤكد؛ يُمنع الترقية إلى تطابق موثوق."
                 )
             )
-            return CveEvaluationResult(
-                cveId = rule.cveId.ifBlank { "RULE-UNSPECIFIED" },
-                verdict = CveVerdict.INSUFFICIENT_EVIDENCE,
-                confidenceScore = 62,
-                severity = rule.severity.uppercase(),
-                targetNormalized = normalizedTarget,
-                ruleVendor = ruleVendor,
-                ruleProduct = ruleProduct,
-                versionRangeDescription = rangeDesc,
-                steps = steps
+            return buildResult(CveVerdict.INSUFFICIENT_EVIDENCE, 62)
+        }
+
+        if (rule.cvssScore != null) {
+            steps.add(
+                EvaluationStep(
+                    title = "ربط درجة CVSS",
+                    passed = true,
+                    detail = "CVSS ${"%.1f".format(java.util.Locale.US, rule.cvssScore)} ($resolvedSeverity)" +
+                        if (rule.cvssVector.isNotBlank()) " · ${rule.cvssVector}" else ""
+                )
             )
         }
 
-        return CveEvaluationResult(
-            cveId = rule.cveId.ifBlank { "RULE-UNSPECIFIED" },
-            verdict = CveVerdict.MATCH,
-            confidenceScore = 96,
-            severity = rule.severity.uppercase(),
-            targetNormalized = normalizedTarget,
-            ruleVendor = ruleVendor,
-            ruleProduct = ruleProduct,
-            versionRangeDescription = rangeDesc,
-            steps = steps
-        )
+        return buildResult(CveVerdict.MATCH, 96)
+    }
+
+    /**
+     * Three-valued Kleene logic evaluator for complex NVD CPE applicability trees (AND / OR / negate).
+     */
+    fun evaluateNode(targets: List<TargetIdentity>, node: CpeApplicabilityNode): CveVerdict {
+        val childVerdicts = mutableListOf<CveVerdict>()
+
+        node.rules.forEach { rule ->
+            val bestForRule = if (targets.isEmpty()) {
+                CveVerdict.INSUFFICIENT_EVIDENCE
+            } else {
+                val perTarget = targets.map { evaluate(it, rule).verdict }
+                when {
+                    CveVerdict.MATCH in perTarget -> CveVerdict.MATCH
+                    perTarget.all { it == CveVerdict.NO_MATCH } -> CveVerdict.NO_MATCH
+                    else -> CveVerdict.INSUFFICIENT_EVIDENCE
+                }
+            }
+            childVerdicts.add(bestForRule)
+        }
+
+        node.children.forEach { child ->
+            childVerdicts.add(evaluateNode(targets, child))
+        }
+
+        if (childVerdicts.isEmpty()) return CveVerdict.INSUFFICIENT_EVIDENCE
+
+        val combined = when (node.operator) {
+            MatchOperator.AND -> when {
+                CveVerdict.NO_MATCH in childVerdicts -> CveVerdict.NO_MATCH
+                childVerdicts.all { it == CveVerdict.MATCH } -> CveVerdict.MATCH
+                else -> CveVerdict.INSUFFICIENT_EVIDENCE
+            }
+            MatchOperator.OR -> when {
+                CveVerdict.MATCH in childVerdicts -> CveVerdict.MATCH
+                childVerdicts.all { it == CveVerdict.NO_MATCH } -> CveVerdict.NO_MATCH
+                else -> CveVerdict.INSUFFICIENT_EVIDENCE
+            }
+        }
+
+        return if (!node.negate) {
+            combined
+        } else {
+            when (combined) {
+                CveVerdict.MATCH -> CveVerdict.NO_MATCH
+                CveVerdict.NO_MATCH -> CveVerdict.MATCH
+                CveVerdict.INSUFFICIENT_EVIDENCE -> CveVerdict.INSUFFICIENT_EVIDENCE
+            }
+        }
     }
 
     fun describeRange(rule: AffectedRangeRule): String {
         val parts = mutableListOf<String>()
-        rule.exactVersion?.takeIf { it.isNotBlank() }?.let { parts.add("= $it") }
-        rule.versionStartIncluding?.takeIf { it.isNotBlank() }?.let { parts.add(">= $it") }
-        rule.versionStartExcluding?.takeIf { it.isNotBlank() }?.let { parts.add("> $it") }
-        rule.versionEndIncluding?.takeIf { it.isNotBlank() }?.let { parts.add("<= $it") }
-        rule.versionEndExcluding?.takeIf { it.isNotBlank() }?.let { parts.add("< $it") }
-        return if (parts.isEmpty()) "غير محدد" else parts.joinToString(" & ")
+        rule.exactVersion?.let { CpeParser.normalizeVersionToken(it) }?.takeIf { it.isNotBlank() }?.let { parts.add("= $it") }
+        rule.versionStartIncluding?.let { CpeParser.normalizeVersionToken(it) }?.takeIf { it.isNotBlank() }?.let { parts.add(">= $it") }
+        rule.versionStartExcluding?.let { CpeParser.normalizeVersionToken(it) }?.takeIf { it.isNotBlank() }?.let { parts.add("> $it") }
+        rule.versionEndIncluding?.let { CpeParser.normalizeVersionToken(it) }?.takeIf { it.isNotBlank() }?.let { parts.add("<= $it") }
+        rule.versionEndExcluding?.let { CpeParser.normalizeVersionToken(it) }?.takeIf { it.isNotBlank() }?.let { parts.add("< $it") }
+        return if (parts.isEmpty()) "غير محدد (*)" else parts.joinToString(" & ")
     }
 }

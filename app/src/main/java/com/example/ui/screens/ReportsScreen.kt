@@ -1,6 +1,9 @@
 package com.example.ui.screens
 
 import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,7 +25,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Assessment
+import androidx.compose.material.icons.outlined.CompareArrows
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -31,6 +36,7 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -47,8 +53,10 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.local.SecurityReportEntity
+import com.example.domain.report.ReportBuilder
 import com.example.ui.components.CyberCard
 import com.example.ui.components.EmptyStatePanel
+import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
 import com.example.ui.theme.AbyssSurface
 import com.example.ui.theme.AmberContainer
@@ -71,13 +79,47 @@ import java.util.Locale
 fun ReportsScreen(
     reports: List<SecurityReportEntity>,
     onGenerateReport: (title: String, scope: String) -> Unit,
+    onExportHtml: (Uri, SecurityReportEntity) -> Unit,
+    onExportJson: (Uri, SecurityReportEntity) -> Unit,
+    onExportPdf: (Uri, SecurityReportEntity) -> Unit,
     onDeleteReport: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     var showCreateDialog by remember { mutableStateOf(false) }
     var activeReport by remember { mutableStateOf<SecurityReportEntity?>(null) }
+    var pendingExportReport by remember { mutableStateOf<SecurityReportEntity?>(null) }
     val dateFormat = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US) }
+
+    val createHtmlLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/html")
+    ) { uri ->
+        val report = pendingExportReport
+        if (uri != null && report != null) {
+            onExportHtml(uri, report)
+        }
+    }
+
+    val createJsonLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        val report = pendingExportReport
+        if (uri != null && report != null) {
+            onExportJson(uri, report)
+        }
+    }
+
+    val createPdfLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/pdf")
+    ) { uri ->
+        val report = pendingExportReport
+        if (uri != null && report != null) {
+            onExportPdf(uri, report)
+        }
+    }
+
+    fun safeFileSlug(title: String): String =
+        title.trim().replace(Regex("[^a-zA-Z0-9_\\-]"), "_").ifBlank { "cyber_lab_report" }.take(36)
 
     fun shareReport(report: SecurityReportEntity) {
         val sendIntent = Intent().apply {
@@ -87,6 +129,10 @@ fun ReportsScreen(
             type = "text/plain"
         }
         context.startActivity(Intent.createChooser(sendIntent, "مشاركة تقرير CYBER LAB"))
+    }
+
+    val diffSummary = remember(reports) {
+        if (reports.size >= 2) ReportBuilder.compareReports(reports[0], reports[1]) else null
     }
 
     Box(
@@ -109,10 +155,49 @@ fun ReportsScreen(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "إنتاج وحفظ ومشاركة تقارير منظمة بصيغة Markdown تجمع الأصول والأدلة وتقييمات CVE V2.",
+                        text = "إنتاج وتصدير تقارير HTML وJSON وPDF عبر Android SAF مع مقارنة التغير بين آخر تقريرين.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = TextSecondary
                     )
+                }
+            }
+
+            if (diffSummary != null) {
+                item {
+                    CyberCard(borderColor = CyanPulse.copy(alpha = 0.35f)) {
+                        SectionHeader(
+                            title = "مقارنة آخر تقريرين (Monitoring Diff)",
+                            icon = Icons.Outlined.CompareArrows,
+                            subtitle = "${diffSummary.newerTitle} مقابل ${diffSummary.olderTitle}"
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            StatusPill(
+                                label = "أصول ${formatDelta(diffSummary.assetDelta)}",
+                                color = CyanPulse,
+                                containerColor = CyanContainer,
+                                showDot = false,
+                                modifier = Modifier.weight(1f)
+                            )
+                            StatusPill(
+                                label = "تطابق ${formatDelta(diffSummary.matchDelta)}",
+                                color = if (diffSummary.matchDelta > 0) AmberSoft else EmeraldSoft,
+                                containerColor = if (diffSummary.matchDelta > 0) AmberContainer else EmeraldContainer,
+                                showDot = false,
+                                modifier = Modifier.weight(1f)
+                            )
+                            StatusPill(
+                                label = "أدلة ${formatDelta(diffSummary.evidenceDelta)}",
+                                color = SlateNoMatch,
+                                containerColor = SlateContainer,
+                                showDot = false,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
                 }
             }
 
@@ -204,7 +289,7 @@ fun ReportsScreen(
                     CyberTextField(title, { title = it }, "عنوان التقرير", "مراجعة أصول المختبر")
                     CyberTextField(scope, { scope = it }, "النطاق المصرّح به (اختياري)", "شبكة الاختبار الداخلية")
                     Text(
-                        text = "سيتم تضمين جميع الأصول والأدلة وتقييمات CVE V2 الحالية تلقائياً دون إرسال أي بيانات خارج الجهاز.",
+                        text = "سيتم تضمين جميع الأصول والأدلة وربطها وتحليل التعارضات وتقييمات CVE V2 تلقائياً محلياً.",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary
                     )
@@ -235,9 +320,55 @@ fun ReportsScreen(
             containerColor = DeckSurface,
             title = { Text(report.title, color = TextPrimary) },
             text = {
-                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     StatusPill(report.nvdSourceLabel, CyanPulse, CyanContainer, showDot = false)
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                pendingExportReport = report
+                                createHtmlLauncher.launch("${safeFileSlug(report.title)}.html")
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("export_html_button")
+                        ) {
+                            Icon(Icons.Outlined.FileDownload, contentDescription = null, modifier = Modifier.size(15.dp), tint = CyanPulse)
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("HTML", style = MaterialTheme.typography.labelSmall, color = CyanPulse)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                pendingExportReport = report
+                                createJsonLauncher.launch("${safeFileSlug(report.title)}.json")
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("export_json_button")
+                        ) {
+                            Icon(Icons.Outlined.FileDownload, contentDescription = null, modifier = Modifier.size(15.dp), tint = CyanPulse)
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("JSON", style = MaterialTheme.typography.labelSmall, color = CyanPulse)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                pendingExportReport = report
+                                createPdfLauncher.launch("${safeFileSlug(report.title)}.pdf")
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("export_pdf_button")
+                        ) {
+                            Icon(Icons.Outlined.FileDownload, contentDescription = null, modifier = Modifier.size(15.dp), tint = CyanPulse)
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("PDF", style = MaterialTheme.typography.labelSmall, color = CyanPulse)
+                        }
+                    }
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = AbyssSurface,
@@ -269,4 +400,9 @@ fun ReportsScreen(
             }
         )
     }
+}
+
+private fun formatDelta(delta: Int): String = when {
+    delta > 0 -> "+$delta"
+    else -> delta.toString()
 }

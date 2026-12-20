@@ -412,7 +412,7 @@ fun CveEngineScreen(
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
                             text = if (nvdReady) {
-                                "يستخرج المحرك نطاقات التأثر من جدول nvd_affected_ranges أو nvd_cpe_matches ثم يطبق التقييم الثلاثي المحافظ."
+                                "يستخرج المحرك حتى 150 قاعدة تأثر (مخطط مترابط JOIN أو مسطّح) مع ربط CVSS ثم يطبق التقييم الثلاثي المحافظ ويرتب النتائج حسب المخاطر."
                             } else {
                                 "اربط ملف cve_full_2026.db من شاشة قاعدة NVD لتفعيل المطابقة التلقائية المباشرة."
                             },
@@ -591,12 +591,26 @@ private fun EvaluationResultTraceCard(result: CveEvaluationResult) {
             VerdictBadge(verdict = result.verdict)
         }
         Spacer(modifier = Modifier.height(8.dp))
+        val cvssText = result.cvssScore?.let { " · CVSS ${String.format(java.util.Locale.US, "%.1f", it)}" }.orEmpty()
         Text(
-            text = "مستوى الثقة: ${result.confidenceScore}% · النطاق المرجعي: ${result.versionRangeDescription}",
+            text = "المخاطر: ${result.riskScore}/100 (${result.riskLevel})$cvssText · الثقة: ${result.confidenceScore}%",
             style = MaterialTheme.typography.bodySmall,
-            color = TextPrimary,
+            color = when (result.riskLevel) {
+                "CRITICAL" -> CrimsonSoft
+                "HIGH" -> AmberSoft
+                else -> TextPrimary
+            },
             fontWeight = FontWeight.Medium
         )
+        Text(
+            text = "الشدة: ${result.severity} · النطاق المرجعي: ${result.versionRangeDescription}",
+            style = MaterialTheme.typography.bodySmall,
+            color = TextSecondary
+        )
+        if (result.cvssVector.isNotBlank()) {
+            Spacer(modifier = Modifier.height(4.dp))
+            LtrTechText(text = result.cvssVector, color = CyanPulse)
+        }
         Spacer(modifier = Modifier.height(10.dp))
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             result.steps.forEach { step ->

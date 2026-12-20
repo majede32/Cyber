@@ -65,8 +65,13 @@ import com.example.R
 import com.example.data.local.AssetEntity
 import com.example.data.local.EvidenceEntity
 import com.example.domain.evidence.UnifiedAnalysisSummary
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import com.example.domain.network.DnsLookupResult
 import com.example.domain.network.NetworkSnapshot
+import com.example.domain.network.PortFinding
+import com.example.domain.network.PortScanResult
+import com.example.domain.network.WebFingerprintResult
 import com.example.ui.components.CyberCard
 import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.LtrTechText
@@ -98,12 +103,20 @@ fun AssetsAndEvidenceScreen(
     networkSnapshot: NetworkSnapshot,
     dnsResult: DnsLookupResult?,
     isDnsLoading: Boolean,
+    portScanResult: PortScanResult?,
+    isPortScanning: Boolean,
+    webFingerprintResult: WebFingerprintResult?,
+    isWebFingerprinting: Boolean,
     onAddAsset: (String, String, String, String, String, String, String, String) -> Unit,
     onDeleteAsset: (Long) -> Unit,
     onAddEvidence: (AssetEntity?, String, String, String, String) -> Unit,
     onDeleteEvidence: (Long) -> Unit,
     onRefreshNetwork: () -> Unit,
     onLookupDns: (String) -> Unit,
+    onRunPortScan: (String, String) -> Unit,
+    onSavePortEvidence: (String, PortFinding) -> Unit,
+    onRunWebFingerprint: (String) -> Unit,
+    onSaveWebEvidence: (WebFingerprintResult) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var subTab by remember { mutableIntStateOf(0) } // 0 = Assets, 1 = Evidence Graph, 2 = Network Diagnostics
@@ -362,8 +375,16 @@ fun AssetsAndEvidenceScreen(
                             snapshot = networkSnapshot,
                             dnsResult = dnsResult,
                             isDnsLoading = isDnsLoading,
+                            portScanResult = portScanResult,
+                            isPortScanning = isPortScanning,
+                            webFingerprintResult = webFingerprintResult,
+                            isWebFingerprinting = isWebFingerprinting,
                             onRefresh = onRefreshNetwork,
-                            onLookupDns = onLookupDns
+                            onLookupDns = onLookupDns,
+                            onRunPortScan = onRunPortScan,
+                            onSavePortEvidence = onSavePortEvidence,
+                            onRunWebFingerprint = onRunWebFingerprint,
+                            onSaveWebEvidence = onSaveWebEvidence
                         )
                     }
                 }
@@ -415,10 +436,21 @@ private fun NetworkDiagnosticsTab(
     snapshot: NetworkSnapshot,
     dnsResult: DnsLookupResult?,
     isDnsLoading: Boolean,
+    portScanResult: PortScanResult?,
+    isPortScanning: Boolean,
+    webFingerprintResult: WebFingerprintResult?,
+    isWebFingerprinting: Boolean,
     onRefresh: () -> Unit,
-    onLookupDns: (String) -> Unit
+    onLookupDns: (String) -> Unit,
+    onRunPortScan: (String, String) -> Unit,
+    onSavePortEvidence: (String, PortFinding) -> Unit,
+    onRunWebFingerprint: (String) -> Unit,
+    onSaveWebEvidence: (WebFingerprintResult) -> Unit
 ) {
     var hostInput by remember { mutableStateOf("") }
+    var portsInput by remember { mutableStateOf("") }
+    var webUrlInput by remember { mutableStateOf("") }
+    var isAuthorizedConfirmed by remember { mutableStateOf(false) }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         CyberCard(
@@ -462,35 +494,77 @@ private fun NetworkDiagnosticsTab(
             NetRow("Bandwidth ↓/↑", "${snapshot.downstreamKbps / 1000} / ${snapshot.upstreamKbps / 1000} Mbps")
         }
 
+        // Authorization Gate
+        CyberCard(borderColor = if (isAuthorizedConfirmed) EmeraldSoft.copy(alpha = 0.4f) else AmberSoft.copy(alpha = 0.45f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(
+                    checked = isAuthorizedConfirmed,
+                    onCheckedChange = { isAuthorizedConfirmed = it },
+                    colors = CheckboxDefaults.colors(checkedColor = CyanPulse, uncheckedColor = AmberSoft)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                    text = "أقرّ بأنني أملك تصريحاً صريحاً لفحص الهدف المحدد (مختبر أو نطاق مملوك). الفحص يتم محلياً عبر Kotlin Sockets/HTTP/TLS فقط دون ثنائيات Nmap/Nikto.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextPrimary
+                )
+            }
+        }
+
+        // DNS & TCP Port Scanner Card
         CyberCard {
             SectionHeader(
-                title = "فحص DNS لنطاق مصرّح به",
+                title = "تحليل DNS وفحص المنافذ المصرّح به",
                 icon = Icons.Outlined.Lan,
-                subtitle = "استعلام InetAddress قياسي فقط (دون فحص منافذ أو تخمين)"
+                subtitle = "فحص TCP محافظ (حتى 64 منفذاً) مع قراءة Banner سلبي"
             )
             Spacer(modifier = Modifier.height(10.dp))
             CyberTextField(
                 value = hostInput,
                 onValueChange = { hostInput = it },
-                label = "النطاق أو المضيف",
-                placeholder = "example.com"
+                label = "النطاق أو عنوان IP",
+                placeholder = "lab.local أو 192.168.1.1"
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            CyberTextField(
+                value = portsInput,
+                onValueChange = { portsInput = it },
+                label = "المنافذ (اختياري — الافتراضي 22 منفذاً شائعاً)",
+                placeholder = "22,80,443,8080 أو 8000-8020"
             )
             Spacer(modifier = Modifier.height(10.dp))
-            Button(
-                onClick = { onLookupDns(hostInput) },
-                enabled = !isDnsLoading && hostInput.isNotBlank(),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .testTag("dns_lookup_button"),
-                colors = ButtonDefaults.buttonColors(containerColor = CyanPulse, contentColor = OnCyanDark)
-            ) {
-                if (isDnsLoading) {
-                    CircularProgressIndicator(modifier = Modifier.size(18.dp), color = OnCyanDark, strokeWidth = 2.dp)
-                } else {
-                    Icon(Icons.Outlined.Search, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("تحليل DNS", style = MaterialTheme.typography.labelLarge)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = { onLookupDns(hostInput) },
+                    enabled = !isDnsLoading && hostInput.isNotBlank(),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("dns_lookup_button"),
+                    colors = ButtonDefaults.buttonColors(containerColor = CyanContainer, contentColor = CyanPulse)
+                ) {
+                    if (isDnsLoading) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), color = CyanPulse, strokeWidth = 2.dp)
+                    } else {
+                        Text("تحليل DNS", style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+                Button(
+                    onClick = { onRunPortScan(hostInput, portsInput) },
+                    enabled = isAuthorizedConfirmed && !isPortScanning && hostInput.isNotBlank(),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("port_scan_button"),
+                    colors = ButtonDefaults.buttonColors(containerColor = CyanPulse, contentColor = OnCyanDark)
+                ) {
+                    if (isPortScanning) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), color = OnCyanDark, strokeWidth = 2.dp)
+                    } else {
+                        Icon(Icons.Outlined.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("فحص المنافذ", style = MaterialTheme.typography.labelLarge)
+                    }
                 }
             }
 
@@ -503,7 +577,7 @@ private fun NetworkDiagnosticsTab(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(12.dp)) {
-                        LtrTechText(text = "${res.host} (${res.latencyMs} ms)", color = CyanPulse)
+                        LtrTechText(text = "DNS: ${res.host} (${res.latencyMs} ms)", color = CyanPulse)
                         Spacer(modifier = Modifier.height(4.dp))
                         if (res.error != null) {
                             Text(res.error, style = MaterialTheme.typography.bodySmall, color = CrimsonSoft)
@@ -512,6 +586,153 @@ private fun NetworkDiagnosticsTab(
                         } else {
                             res.addresses.forEach { ip ->
                                 LtrTechText(text = "→ $ip", color = EmeraldSoft)
+                            }
+                        }
+                    }
+                }
+            }
+
+            portScanResult?.let { scan ->
+                Spacer(modifier = Modifier.height(10.dp))
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (scan.error != null) CrimsonContainer else AbyssSurface,
+                    border = BorderStroke(1.dp, if (scan.error != null) CrimsonSoft.copy(alpha = 0.4f) else HairlineBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = if (scan.error != null) {
+                                scan.error
+                            } else {
+                                "فحص ${scan.host} (${scan.resolvedIp}): ${scan.openFindings.size} منفذ مفتوح من ${scan.scannedCount} خلال ${scan.durationMs}ms"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (scan.error != null) CrimsonSoft else EmeraldSoft,
+                            fontWeight = FontWeight.Bold
+                        )
+                        scan.openFindings.forEach { pf ->
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = CardSurface,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        LtrTechText(text = "TCP/${pf.port} · ${pf.serviceName} (${pf.latencyMs}ms)", color = CyanPulse)
+                                        if (pf.banner.isNotBlank()) {
+                                            Text(pf.banner, style = MaterialTheme.typography.bodySmall, color = TextSecondary, maxLines = 2)
+                                        }
+                                        if (pf.extractedProduct.isNotBlank()) {
+                                            Text(
+                                                text = "هوية: ${pf.extractedVendor.ifBlank { "?" }}:${pf.extractedProduct}:${pf.extractedVersion.ifBlank { "?" }}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = EmeraldSoft
+                                            )
+                                        }
+                                    }
+                                    TextButton(onClick = { onSavePortEvidence(scan.host, pf) }) {
+                                        Text("حفظ كدليل", style = MaterialTheme.typography.labelSmall, color = CyanPulse)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // HTTP/TLS Web Fingerprinting Card
+        CyberCard {
+            SectionHeader(
+                title = "بصمة الويب ورؤوس الأمان وTLS",
+                icon = Icons.Outlined.Dns,
+                subtitle = "فحص HTTP/HTTPS قياسي لاكتشاف Server وCMS ورؤوس الحماية"
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            CyberTextField(
+                value = webUrlInput,
+                onValueChange = { webUrlInput = it },
+                label = "رابط الهدف (HTTP / HTTPS)",
+                placeholder = "https://example.com"
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            Button(
+                onClick = { onRunWebFingerprint(webUrlInput) },
+                enabled = isAuthorizedConfirmed && !isWebFingerprinting && webUrlInput.isNotBlank(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("web_fingerprint_button"),
+                colors = ButtonDefaults.buttonColors(containerColor = TealSecondary, contentColor = OnCyanDark)
+            ) {
+                if (isWebFingerprinting) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), color = OnCyanDark, strokeWidth = 2.dp)
+                } else {
+                    Icon(Icons.Outlined.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("تحليل بصمة الويب", style = MaterialTheme.typography.labelLarge)
+                }
+            }
+
+            webFingerprintResult?.let { fp ->
+                Spacer(modifier = Modifier.height(10.dp))
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (fp.error != null) CrimsonContainer else AbyssSurface,
+                    border = BorderStroke(1.dp, if (fp.error != null) CrimsonSoft.copy(alpha = 0.4f) else HairlineBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (fp.error != null) {
+                            Text(fp.error, style = MaterialTheme.typography.bodySmall, color = CrimsonSoft)
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                LtrTechText(text = "HTTP ${fp.statusCode} · ${fp.latencyMs}ms", color = EmeraldSoft)
+                                TextButton(onClick = { onSaveWebEvidence(fp) }) {
+                                    Text("حفظ كأدلة", style = MaterialTheme.typography.labelSmall, color = CyanPulse)
+                                }
+                            }
+                            if (fp.serverHeader.isNotBlank()) NetRow("Server", fp.serverHeader)
+                            if (fp.poweredByHeader.isNotBlank()) NetRow("X-Powered-By", fp.poweredByHeader)
+
+                            fp.tlsInfo?.let { tls ->
+                                Text(
+                                    text = "TLS: حتى ${tls.validUntil} (${if (tls.isExpired) "منتهية!" else "صالحة"}) · ${tls.cipherSuite}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (tls.isExpired) CrimsonSoft else CyanPulse
+                                )
+                            }
+
+                            if (fp.detectedTech.isNotEmpty()) {
+                                Text("التقنيات المرصودة:", style = MaterialTheme.typography.labelMedium, color = TextPrimary)
+                                fp.detectedTech.forEach { t ->
+                                    Text("• ${t.name} (${t.confidence}%) — ${t.evidence}", style = MaterialTheme.typography.bodySmall, color = TealSecondary)
+                                }
+                            }
+
+                            val missingCount = fp.securityHeaders.count { !it.present }
+                            Text(
+                                text = "رؤوس الأمان المفقودة: $missingCount / ${fp.securityHeaders.size}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (missingCount > 0) AmberSoft else EmeraldSoft
+                            )
+                            fp.securityHeaders.forEach { h ->
+                                Text(
+                                    text = "${if (h.present) "✓" else "✗"} ${h.name}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (h.present) EmeraldSoft else AmberSoft
+                                )
                             }
                         }
                     }
