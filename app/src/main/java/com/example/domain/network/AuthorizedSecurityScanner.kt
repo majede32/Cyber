@@ -566,7 +566,7 @@ object AuthorizedSecurityScanner {
         }
     }
 
-    private fun detectTechnologies(
+    internal fun detectTechnologies(
         server: String,
         poweredBy: String,
         generator: String,
@@ -575,52 +575,61 @@ object AuthorizedSecurityScanner {
     ): List<TechIndicator> {
         val found = mutableListOf<TechIndicator>()
         val hLow = headersText.lowercase()
+        val sLow = server.lowercase()
         val bLow = html.lowercase()
 
-        if (server.isNotBlank()) {
-            found.add(TechIndicator("Web Server", server, 90))
-        }
-        if (poweredBy.isNotBlank()) {
-            found.add(TechIndicator("Backend / Runtime", poweredBy, 82))
-        }
-        if (generator.isNotBlank()) {
-            found.add(TechIndicator("Generator", generator, 80))
-        }
+        if (server.isNotBlank()) found.add(TechIndicator("Web Server", server, 92))
+        if (poweredBy.isNotBlank()) found.add(TechIndicator("Backend / Runtime", poweredBy, 84))
+        if (generator.isNotBlank()) found.add(TechIndicator("Generator", generator, 82))
 
-        if ("cf-ray" in hLow || "cloudflare" in server.lowercase()) {
-            found.add(TechIndicator("Cloudflare (CDN/WAF)", "CF-Ray / Server header", 88))
-        }
+        // Servers & Proxies
+        if ("nginx" in sLow) found.add(TechIndicator("Nginx", "Server header", 90))
+        if ("apache" in sLow) found.add(TechIndicator("Apache HTTP Server", "Server header", 90))
+        if ("litespeed" in sLow) found.add(TechIndicator("LiteSpeed", "Server header", 88))
+        if ("caddy" in sLow) found.add(TechIndicator("Caddy", "Server header", 88))
+        if ("envoy" in sLow) found.add(TechIndicator("Envoy Proxy", "Server header", 85))
+        if ("varnish" in hLow) found.add(TechIndicator("Varnish Cache", "X-Varnish / Via header", 78))
+
+        // CDN / WAF
+        if ("cf-ray" in hLow || "cloudflare" in sLow) found.add(TechIndicator("Cloudflare (CDN/WAF)", "CF-Ray / Server header", 90))
+        if ("x-amz-cf-id" in hLow || "cloudfront" in hLow) found.add(TechIndicator("Amazon CloudFront", "CDN header", 86))
+        if ("x-fastly-request-id" in hLow || "fastly" in hLow) found.add(TechIndicator("Fastly CDN", "Fastly header", 84))
+        if ("x-akamai" in hLow || "akamai" in hLow) found.add(TechIndicator("Akamai CDN", "Akamai header", 82))
+
+        // CMS & Commerce
         if ("wp-content" in bLow || "wp-includes" in bLow || "wordpress" in generator.lowercase()) {
             val verMatch = Regex("""content=["']WordPress\s+([0-9.]+)""", RegexOption.IGNORE_CASE).find(html)
             found.add(
                 TechIndicator(
                     "WordPress CMS",
                     verMatch?.let { "meta generator ${it.groupValues[1]}" } ?: "wp-content/wp-includes paths",
-                    if (verMatch != null) 88 else 72
+                    if (verMatch != null) 90 else 74
                 )
             )
         }
-        if ("drupal" in bLow || "x-drupal-cache" in hLow || "drupal" in generator.lowercase()) {
-            found.add(TechIndicator("Drupal CMS", "Header/HTML signature", 74))
-        }
-        if ("joomla" in bLow || "joomla" in generator.lowercase()) {
-            found.add(TechIndicator("Joomla CMS", "Generator/HTML signature", 74))
-        }
-        if ("laravel_session" in hLow || "xsrf-token" in hLow) {
-            found.add(TechIndicator("Laravel", "Session/XSRF cookie pattern", 68))
-        }
-        if ("csrftoken" in hLow && "django" in bLow) {
-            found.add(TechIndicator("Django", "Cookie/HTML pattern", 62))
-        }
-        if ("__next_data__" in bLow || "/_next/" in bLow) {
-            found.add(TechIndicator("Next.js", "/_next/ asset signature", 82))
-        }
-        if ("jquery" in bLow) {
-            found.add(TechIndicator("jQuery", "Script reference in HTML", 60))
-        }
-        if ("bootstrap" in bLow) {
-            found.add(TechIndicator("Bootstrap", "CSS/JS reference in HTML", 55))
-        }
+        if ("woocommerce" in bLow) found.add(TechIndicator("WooCommerce", "HTML signature", 78))
+        if ("cdn.shopify.com" in bLow || "x-shopid" in hLow) found.add(TechIndicator("Shopify", "CDN/Header signature", 88))
+        if ("drupal" in bLow || "x-drupal-cache" in hLow || "drupal" in generator.lowercase()) found.add(TechIndicator("Drupal CMS", "Header/HTML signature", 76))
+        if ("joomla" in bLow || "joomla" in generator.lowercase()) found.add(TechIndicator("Joomla CMS", "Generator/HTML signature", 76))
+        if ("ghost" in generator.lowercase() || "ghost-portal" in bLow) found.add(TechIndicator("Ghost CMS", "Generator/HTML signature", 74))
+
+        // Backend frameworks
+        if ("laravel_session" in hLow || "xsrf-token" in hLow) found.add(TechIndicator("Laravel", "Session/XSRF cookie pattern", 72))
+        if ("csrftoken" in hLow && "django" in bLow) found.add(TechIndicator("Django", "Cookie/HTML pattern", 66))
+        if ("x-aspnet-version" in hLow || "__viewstate" in bLow) found.add(TechIndicator("ASP.NET", "Header/ViewState signature", 84))
+        if ("express" in poweredBy.lowercase()) found.add(TechIndicator("Express.js", "X-Powered-By header", 84))
+        if ("php" in poweredBy.lowercase() || "phpsessid" in hLow) found.add(TechIndicator("PHP", "Header/Cookie signature", 78))
+
+        // Frontend frameworks & libraries
+        if ("__next_data__" in bLow || "/_next/" in bLow) found.add(TechIndicator("Next.js", "/_next/ asset signature", 86))
+        if ("__nuxt__" in bLow || "/_nuxt/" in bLow) found.add(TechIndicator("Nuxt.js", "/_nuxt/ asset signature", 84))
+        if ("data-reactroot" in bLow || "react" in bLow && "_react" in bLow) found.add(TechIndicator("React", "DOM attribute signature", 66))
+        if ("data-v-" in bLow || "__vue__" in bLow) found.add(TechIndicator("Vue.js", "Scoped attribute signature", 68))
+        if ("ng-version=" in bLow) found.add(TechIndicator("Angular", "ng-version attribute", 84))
+        if ("tailwindcss" in bLow || "tailwind" in bLow) found.add(TechIndicator("Tailwind CSS", "Stylesheet reference", 62))
+        if ("jquery" in bLow) found.add(TechIndicator("jQuery", "Script reference in HTML", 64))
+        if ("bootstrap" in bLow) found.add(TechIndicator("Bootstrap", "CSS/JS reference in HTML", 60))
+
         return found.distinctBy { it.name }
     }
 

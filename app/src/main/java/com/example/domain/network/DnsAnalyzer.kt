@@ -52,7 +52,11 @@ data class DnsAnalysisResult(
  */
 object DnsAnalyzer {
 
-    suspend fun analyze(rawHost: String, timeoutMs: Int = 4500): DnsAnalysisResult =
+    suspend fun analyze(
+        rawHost: String,
+        timeoutMs: Int = 4500,
+        useExternalDoh: Boolean = false
+    ): DnsAnalysisResult =
         withContext(Dispatchers.IO) {
             val host = AuthorizedSecurityScanner.sanitizeHost(rawHost)
             if (host.isEmpty() || !Regex("""^[a-zA-Z0-9.\-]+$""").matches(host)) {
@@ -75,20 +79,20 @@ object DnsAnalyzer {
             var caa = emptyList<String>()
             var dmarc = ""
 
-            val aQuery = queryDoh(host, "A", timeoutMs)
-            if (aQuery != null) {
-                dohOk = true
-                dnssecAd = aQuery.adFlag
-            }
-            if (dohOk) {
-                mx = queryDoh(host, "MX", timeoutMs)?.answers.orEmpty()
-                ns = queryDoh(host, "NS", timeoutMs)?.answers.orEmpty()
-                txt = queryDoh(host, "TXT", timeoutMs)?.answers.orEmpty()
-                caa = queryDoh(host, "CAA", timeoutMs)?.answers.orEmpty()
-                dmarc = queryDoh("_dmarc.$host", "TXT", timeoutMs)
-                    ?.answers
-                    ?.firstOrNull { it.contains("v=DMARC1", ignoreCase = true) }
-                    .orEmpty()
+            if (useExternalDoh) {
+                val aQuery = queryDoh(host, "A", timeoutMs)
+                if (aQuery != null) {
+                    dohOk = true
+                    dnssecAd = aQuery.adFlag
+                    mx = queryDoh(host, "MX", timeoutMs)?.answers.orEmpty()
+                    ns = queryDoh(host, "NS", timeoutMs)?.answers.orEmpty()
+                    txt = queryDoh(host, "TXT", timeoutMs)?.answers.orEmpty()
+                    caa = queryDoh(host, "CAA", timeoutMs)?.answers.orEmpty()
+                    dmarc = queryDoh("_dmarc.$host", "TXT", timeoutMs)
+                        ?.answers
+                        ?.firstOrNull { it.contains("v=DMARC1", ignoreCase = true) }
+                        .orEmpty()
+                }
             }
 
             val spf = txt.firstOrNull { it.contains("v=spf1", ignoreCase = true) }.orEmpty()
@@ -97,7 +101,9 @@ object DnsAnalyzer {
             val isIp = Regex("""^\d+\.\d+\.\d+\.\d+$""").matches(host)
             val warnings = mutableListOf<String>()
 
-            if (!isIp && dohOk) {
+            if (!isIp && !useExternalDoh) {
+                warnings.add("الوضع المحلي مُفعّل: لم تُستعلم سجلات SPF/DMARC/CAA/DNSSEC خارجياً. فعّل خيار DoH عند الحاجة.")
+            } else if (!isIp && dohOk) {
                 if (spf.isBlank()) warnings.add("سجل SPF مفقود (قد يسمح بانتحال البريد من النطاق).")
                 else if (spfWarn.isNotBlank()) warnings.add(spfWarn)
                 if (dmarc.isBlank()) warnings.add("سجل DMARC مفقود (_dmarc.$host).")
@@ -106,11 +112,11 @@ object DnsAnalyzer {
                 if (dnssecAd == false) warnings.add("توقيع DNSSEC غير مُفعّل أو غير مُتحقق منه.")
             }
 
-            val udpProbe = probeUdpDns53Internal(host, queryDomain = if (isIp) "example.com" else host, timeoutMs = 2500)
+            val udpProbe = probeUdpDns53Internal(host, queryDomain = if (isIp) "example.com" else host, timeoutMs = 2000)
 
             DnsAnalysisResult(
                 host = host,
-                aRecords = localAddresses.ifEmpty { aQuery?.answers.orEmpty() },
+                aRecords = localAddresses,
                 mxRecords = mx,
                 nsRecords = ns,
                 txtRecords = txt.take(10),
@@ -124,7 +130,7 @@ object DnsAnalyzer {
                 latencyMs = System.currentTimeMillis() - start,
                 dohAvailable = dohOk,
                 udpProbe = udpProbe,
-                error = if (localAddresses.isEmpty() && !dohOk && !udpProbe.reachable) "تعذر تحليل النطاق محلياً أو عبر DoH/UDP 53." else null
+                error = if (localAddresses.isEmpty() && !dohOk && !udpProbe.reachable) "تعذر تحليل النطاق محلياً." else null
             )
         }
 

@@ -127,10 +127,31 @@ class CyberLabEngineTest {
         val stunSummary = com.example.domain.network.UdpPortScanner.parseStunResponse(stunResp, stunResp.size, txId)
         assertNotNull(stunSummary)
         assertTrue(stunSummary!!.contains("Success"))
+
+        val udpPorts = com.example.domain.network.UdpPortScanner.parseUdpPortList("53, 123, 514, bad")
+        assertEquals(listOf(53, 123, 514), udpPorts)
     }
 
     @Test
-    fun riskEngine_suppressesHttpOnlyWhenTls443SucceedsAndCorrelatesWeakTransport() {
+    fun scanner_detectTechnologies_identifiesBroaderStack() {
+        val tech = AuthorizedSecurityScanner.detectTechnologies(
+            server = "nginx/1.26.0",
+            poweredBy = "Express",
+            generator = "Ghost 5.0",
+            headersText = "CF-Ray: abc123\nX-Varnish: 99",
+            html = "<div ng-version=\"17.0.0\" class=\"tailwindcss\"></div>"
+        ).map { it.name }
+
+        assertTrue(tech.contains("Nginx"))
+        assertTrue(tech.contains("Express.js"))
+        assertTrue(tech.contains("Ghost CMS"))
+        assertTrue(tech.contains("Cloudflare (CDN/WAF)"))
+        assertTrue(tech.contains("Angular"))
+        assertTrue(tech.contains("Tailwind CSS"))
+    }
+
+    @Test
+    fun riskEngine_treatsAdminPathAsReviewOnlyInfoAndSuppressesHttpOnly() {
         val ports = PortScanResult(
             host = "example.com",
             resolvedIp = "93.184.216.34",
@@ -144,7 +165,10 @@ class CyberLabEngineTest {
             statusCode = 200,
             latencyMs = 25,
             serverHeader = "nginx/1.26.0",
-            securityHeaders = listOf(SecurityHeaderCheck("Strict-Transport-Security", false, ""))
+            securityHeaders = listOf(SecurityHeaderCheck("Strict-Transport-Security", false, "")),
+            wellKnownChecks = listOf(
+                com.example.domain.network.WellKnownPathCheck("/admin", 200, true, "admin")
+            )
         )
         val tls = TlsAnalysisResult(
             host = "example.com",
@@ -158,6 +182,7 @@ class CyberLabEngineTest {
         assertFalse(report.findings.any { it.id == "http_only" })
         assertTrue(report.findings.any { it.id == "corr_transport_security" })
         assertTrue(report.findings.any { it.id == "corr_banner_mismatch" })
+        assertEquals(RiskSeverity.INFO, report.findings.first { it.id == "web_review_paths" }.severity)
         assertTrue(report.scoreBreakdown.isNotEmpty())
     }
 

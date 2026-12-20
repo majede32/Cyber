@@ -235,6 +235,7 @@ private fun CyberLabApp(viewModel: CyberLabViewModel) {
                             assets = assets,
                             scanState = scanState,
                             onRunScan = { target, config -> viewModel.runMultiStageScan(target, config) },
+                            onCancelScan = { viewModel.cancelMultiStageScan() },
                             onIngestAllEvidence = { assetId -> viewModel.ingestAllScanEvidence(assetId) },
                             onSavePortFinding = { host, pf -> viewModel.savePortFindingAsEvidence(host, pf) }
                         )

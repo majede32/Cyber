@@ -10,6 +10,7 @@ import com.example.domain.network.TlsAnalyzer
 import com.example.domain.network.UdpMultiScanResult
 import com.example.domain.network.UdpPortScanner
 import com.example.domain.network.WebFingerprintResult
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -36,7 +37,7 @@ enum class ScanProfile(
     ),
     NETWORK_PORTS(
         labelAr = "الشبكة والمنافذ",
-        descriptionAr = "22 منفذ TCP + UDP (53/123/3478)",
+        descriptionAr = "22 منفذ TCP + UDP",
         config = ScanStageConfig(runPorts = true, runUdp = true, runWeb = false, runTls = false, runDns = false)
     )
 }
@@ -47,14 +48,19 @@ data class ScanStageConfig(
     val runWeb: Boolean = true,
     val runTls: Boolean = true,
     val runDns: Boolean = true,
-    val customPorts: String = ""
+    val customPorts: String = "",
+    val customUdpPorts: String = "",
+    val timeoutMs: Int = 700,
+    val maxConcurrency: Int = 6,
+    val useExternalDoh: Boolean = false
 )
 
 enum class ScanStageStatus {
     IDLE,
     RUNNING,
     DONE,
-    SKIPPED
+    SKIPPED,
+    CANCELLED
 }
 
 data class ScanComparisonSnapshot(
@@ -80,19 +86,40 @@ data class MultiStageScanState(
     val tlsResult: TlsAnalysisResult? = null,
     val dnsResult: DnsAnalysisResult? = null,
     val previousSnapshot: ScanComparisonSnapshot? = null,
+    val stageLogs: List<String> = emptyList(),
     val completedAt: Long? = null,
     val errorMessage: String? = null
 )
 
 /**
- * Multi-stage defensive assessment controller orchestrating:
- * TCP Ports -> UDP Multi-Port (DNS/NTP/STUN) -> Web/Headers/OPTIONS/HEAD -> TLS/SSL -> DNS (DoH/UDP).
- * Runs natively in Kotlin inside ViewModel scope so scans continue seamlessly across tab switches.
+ * Multi-stage defensive assessment controller supporting:
+ * - Customizable TCP & UDP port lists, timeout, concurrency, and optional external DoH.
+ * - Clean coroutine cancellation (Stop Scan) with per-stage logs.
  */
 class SecurityScanController {
 
     private val _state = MutableStateFlow(MultiStageScanState())
     val state: StateFlow<MultiStageScanState> = _state.asStateFlow()
+
+    private fun appendLog(line: String) {
+        _state.value = _state.value.copy(stageLogs = (_state.value.stageLogs + line).takeLast(24))
+    }
+
+    fun markCancelled() {
+        val cur = _state.value
+        if (!cur.isRunning) return
+        _state.value = cur.copy(
+            isRunning = false,
+            currentStageLabel = "تم إيقاف الفحص من قِبل المستخدم.",
+            portsStage = if (cur.portsStage == ScanStageStatus.RUNNING) ScanStageStatus.CANCELLED else cur.portsStage,
+            udpStage = if (cur.udpStage == ScanStageStatus.RUNNING) ScanStageStatus.CANCELLED else cur.udpStage,
+            webStage = if (cur.webStage == ScanStageStatus.RUNNING) ScanStageStatus.CANCELLED else cur.webStage,
+            tlsStage = if (cur.tlsStage == ScanStageStatus.RUNNING) ScanStageStatus.CANCELLED else cur.tlsStage,
+            dnsStage = if (cur.dnsStage == ScanStageStatus.RUNNING) ScanStageStatus.CANCELLED else cur.dnsStage,
+            stageLogs = (cur.stageLogs + "تم إيقاف الفحص يدوياً.").takeLast(24),
+            completedAt = System.currentTimeMillis()
+        )
+    }
 
     suspend fun runFullScan(rawTarget: String, config: ScanStageConfig) {
         val cleaned = rawTarget.trim()
@@ -119,6 +146,9 @@ class SecurityScanController {
             prev.previousSnapshot
         }
 
+        val boundedTimeout = config.timeoutMs.coerceIn(350, 4000)
+        val boundedConcurrency = config.maxConcurrency.coerceIn(1, 12)
+
         _state.value = MultiStageScanState(
             target = host,
             isRunning = true,
@@ -128,75 +158,87 @@ class SecurityScanController {
             webStage = if (config.runWeb) ScanStageStatus.IDLE else ScanStageStatus.SKIPPED,
             tlsStage = if (config.runTls) ScanStageStatus.IDLE else ScanStageStatus.SKIPPED,
             dnsStage = if (config.runDns) ScanStageStatus.IDLE else ScanStageStatus.SKIPPED,
-            previousSnapshot = previousSnapshot
+            previousSnapshot = previousSnapshot,
+            stageLogs = listOf("بدء الفحص على $host (timeout=${boundedTimeout}ms, conc=$boundedConcurrency, DoH=${if (config.useExternalDoh) "ON" else "OFF"})")
         )
 
-        if (config.runPorts) {
-            _state.value = _state.value.copy(
-                currentStageLabel = "المرحلة 1: فحص منافذ TCP وكشف الخدمات...",
-                portsStage = ScanStageStatus.RUNNING
-            )
-            val ports = AuthorizedSecurityScanner.parsePortList(config.customPorts)
-            val portRes = AuthorizedSecurityScanner.scanPorts(host, ports)
-            _state.value = _state.value.copy(
-                portsStage = ScanStageStatus.DONE,
-                portResult = portRes
-            )
-        }
+        try {
+            if (config.runPorts) {
+                _state.value = _state.value.copy(
+                    currentStageLabel = "المرحلة 1: فحص منافذ TCP وكشف الخدمات...",
+                    portsStage = ScanStageStatus.RUNNING
+                )
+                val ports = AuthorizedSecurityScanner.parsePortList(config.customPorts)
+                val portRes = AuthorizedSecurityScanner.scanPorts(host, ports, boundedTimeout, boundedConcurrency)
+                _state.value = _state.value.copy(portsStage = ScanStageStatus.DONE, portResult = portRes)
+                appendLog(
+                    if (portRes.error != null) "TCP خطأ: ${portRes.error}"
+                    else "TCP مكتمل: ${portRes.openFindings.size}/${portRes.scannedCount} مفتوح (${portRes.durationMs}ms)"
+                )
+            }
 
-        if (config.runUdp) {
-            _state.value = _state.value.copy(
-                currentStageLabel = "المرحلة 2: فحص UDP (DNS/53 · NTP/123 · STUN/3478)...",
-                udpStage = ScanStageStatus.RUNNING
-            )
-            val udpRes = UdpPortScanner.scan(host)
-            _state.value = _state.value.copy(
-                udpStage = ScanStageStatus.DONE,
-                udpResult = udpRes
-            )
-        }
+            if (config.runUdp) {
+                _state.value = _state.value.copy(
+                    currentStageLabel = "المرحلة 2: فحص منافذ UDP وتصنيف الحالة...",
+                    udpStage = ScanStageStatus.RUNNING
+                )
+                val udpPorts = UdpPortScanner.parseUdpPortList(config.customUdpPorts)
+                val udpRes = UdpPortScanner.scan(host, udpPorts, maxOf(boundedTimeout, 1500), boundedConcurrency.coerceAtMost(6))
+                _state.value = _state.value.copy(udpStage = ScanStageStatus.DONE, udpResult = udpRes)
+                appendLog(
+                    if (udpRes.error != null) "UDP خطأ: ${udpRes.error}"
+                    else "UDP مكتمل: ${udpRes.findings.count { it.reachable }}/${udpRes.findings.size} يستجيب (${udpRes.durationMs}ms)"
+                )
+            }
 
-        if (config.runWeb) {
-            _state.value = _state.value.copy(
-                currentStageLabel = "المرحلة 3: فحص الويب وOPTIONS و20 مسار HEAD...",
-                webStage = ScanStageStatus.RUNNING
-            )
-            val webRes = AuthorizedSecurityScanner.fingerprintWeb(cleaned)
-            _state.value = _state.value.copy(
-                webStage = ScanStageStatus.DONE,
-                webResult = webRes
-            )
-        }
+            if (config.runWeb) {
+                _state.value = _state.value.copy(
+                    currentStageLabel = "المرحلة 3: فحص الويب وOPTIONS و20 مسار HEAD...",
+                    webStage = ScanStageStatus.RUNNING
+                )
+                val webRes = AuthorizedSecurityScanner.fingerprintWeb(cleaned, maxOf(boundedTimeout * 4, 3500))
+                _state.value = _state.value.copy(webStage = ScanStageStatus.DONE, webResult = webRes)
+                appendLog(
+                    if (webRes.error != null) "Web خطأ: ${webRes.error}"
+                    else "Web مكتمل: HTTP ${webRes.statusCode} · ${webRes.detectedTech.size} تقنية (${webRes.latencyMs}ms)"
+                )
+            }
 
-        if (config.runTls) {
-            _state.value = _state.value.copy(
-                currentStageLabel = "المرحلة 4: تحليل شهادة وإعدادات TLS/SSL...",
-                tlsStage = ScanStageStatus.RUNNING
-            )
-            val tlsRes = TlsAnalyzer.analyze(host)
-            _state.value = _state.value.copy(
-                tlsStage = ScanStageStatus.DONE,
-                tlsResult = tlsRes
-            )
-        }
+            if (config.runTls) {
+                _state.value = _state.value.copy(
+                    currentStageLabel = "المرحلة 4: تحليل شهادة وإعدادات TLS/SSL...",
+                    tlsStage = ScanStageStatus.RUNNING
+                )
+                val tlsRes = TlsAnalyzer.analyze(host, timeoutMs = maxOf(boundedTimeout * 4, 3500))
+                _state.value = _state.value.copy(tlsStage = ScanStageStatus.DONE, tlsResult = tlsRes)
+                appendLog(
+                    if (tlsRes.error != null) "TLS خطأ: ${tlsRes.error}"
+                    else "TLS مكتمل: ${tlsRes.protocol} (${tlsRes.daysRemaining}d left)"
+                )
+            }
 
-        if (config.runDns) {
-            _state.value = _state.value.copy(
-                currentStageLabel = "المرحلة 5: تحليل DNS وSPF وDMARC وDNSSEC...",
-                dnsStage = ScanStageStatus.RUNNING
-            )
-            val dnsRes = DnsAnalyzer.analyze(host)
-            _state.value = _state.value.copy(
-                dnsStage = ScanStageStatus.DONE,
-                dnsResult = dnsRes
-            )
-        }
+            if (config.runDns) {
+                _state.value = _state.value.copy(
+                    currentStageLabel = "المرحلة 5: تحليل DNS (${if (config.useExternalDoh) "محلي + DoH" else "محلي فقط"})...",
+                    dnsStage = ScanStageStatus.RUNNING
+                )
+                val dnsRes = DnsAnalyzer.analyze(host, timeoutMs = maxOf(boundedTimeout * 4, 3000), useExternalDoh = config.useExternalDoh)
+                _state.value = _state.value.copy(dnsStage = ScanStageStatus.DONE, dnsResult = dnsRes)
+                appendLog(
+                    if (dnsRes.error != null) "DNS خطأ: ${dnsRes.error}"
+                    else "DNS مكتمل: ${dnsRes.aRecords.size} A (DoH=${dnsRes.dohAvailable})"
+                )
+            }
 
-        _state.value = _state.value.copy(
-            isRunning = false,
-            currentStageLabel = "اكتملت جميع المراحل المحددة.",
-            completedAt = System.currentTimeMillis()
-        )
+            _state.value = _state.value.copy(
+                isRunning = false,
+                currentStageLabel = "اكتملت جميع المراحل المحددة.",
+                completedAt = System.currentTimeMillis()
+            )
+        } catch (ce: CancellationException) {
+            markCancelled()
+            throw ce
+        }
     }
 
     fun collectAllEvidence(assetId: Long? = null): List<EvidenceEntity> {

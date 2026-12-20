@@ -5,147 +5,250 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.PortUnreachableException
+import java.net.SocketTimeoutException
 import kotlin.random.Random
+
+/**
+ * Explicit UDP classification matching real network semantics:
+ * silence over UDP never proves a port is closed.
+ */
+enum class UdpPortState(val labelAr: String) {
+    OPEN("مفتوح (استجاب)"),
+    CLOSED("مغلق (ICMP)"),
+    OPEN_OR_FILTERED("مفتوح أو مفلتر"),
+    NO_RESPONSE("لا استجابة")
+}
 
 data class UdpPortFinding(
     val port: Int,
     val protocolName: String,
-    val reachable: Boolean,
+    val state: UdpPortState,
     val responseSummary: String,
     val latencyMs: Long,
     val error: String? = null
-)
+) {
+    val reachable: Boolean get() = state == UdpPortState.OPEN
+}
 
 data class UdpMultiScanResult(
     val host: String,
     val resolvedIp: String = "",
+    val scannedPorts: List<Int> = emptyList(),
     val findings: List<UdpPortFinding> = emptyList(),
     val durationMs: Long = 0L,
     val error: String? = null
 )
 
 /**
- * Defensive native-Kotlin UDP multi-protocol health probe for authorized lab/owned targets.
- * Uses strictly standard RFC read-only protocol requests:
- * - UDP/53 (DNS standard A query via DnsAnalyzer)
- * - UDP/123 (NTP client mode-3 request, parses version & stratum)
- * - UDP/3478 (STUN RFC 5389 Binding Request, checks Magic Cookie response)
+ * Defensive native-Kotlin UDP multi-port health probe for authorized lab/owned targets.
+ * Uses protocol-appropriate read-only RFC probes where supported (DNS/53, NTP/123, STUN/3478)
+ * and distinguishes OPEN, CLOSED (PortUnreachableException), and OPEN_OR_FILTERED (timeout).
  */
 object UdpPortScanner {
 
-    val SUPPORTED_UDP_PORTS: List<Int> = listOf(53, 123, 3478)
+    val DEFAULT_UDP_PORTS: List<Int> = listOf(53, 123, 3478)
+    const val MAX_UDP_PORTS = 16
 
-    suspend fun scan(rawHost: String, timeoutMs: Int = 2000): UdpMultiScanResult =
-        withContext(Dispatchers.IO) {
-            val start = System.currentTimeMillis()
-            val host = AuthorizedSecurityScanner.sanitizeHost(rawHost)
-            if (host.isEmpty() || !Regex("""^[a-zA-Z0-9.\-]+$""").matches(host)) {
-                return@withContext UdpMultiScanResult(
-                    host = rawHost.trim(),
-                    error = "أدخل اسم مضيف أو عنوان IP صالحاً لفحص UDP."
-                )
+    private val UDP_SERVICE_MAP = mapOf(
+        53 to "DNS",
+        67 to "DHCP",
+        68 to "DHCP-Client",
+        69 to "TFTP",
+        123 to "NTP",
+        137 to "NetBIOS-NS",
+        161 to "SNMP",
+        500 to "IKE",
+        514 to "Syslog",
+        1194 to "OpenVPN",
+        1900 to "SSDP",
+        3478 to "STUN",
+        4500 to "IPsec-NAT-T",
+        5353 to "mDNS",
+        51820 to "WireGuard"
+    )
+
+    fun parseUdpPortList(raw: String): List<Int> {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return DEFAULT_UDP_PORTS
+        val ports = linkedSetOf<Int>()
+        trimmed.split(',', ' ', ';').forEach { token ->
+            val p = token.trim().toIntOrNull()
+            if (p != null && p in 1..65535) {
+                ports.add(p)
+                if (ports.size >= MAX_UDP_PORTS) return ports.toList()
             }
+        }
+        return if (ports.isEmpty()) DEFAULT_UDP_PORTS else ports.toList()
+    }
 
-            val resolvedIp = try {
-                InetAddress.getByName(host).hostAddress.orEmpty()
-            } catch (e: Exception) {
-                return@withContext UdpMultiScanResult(
-                    host = host,
-                    durationMs = System.currentTimeMillis() - start,
-                    error = "تعذر تحليل المضيف: ${e.message ?: e.javaClass.simpleName}"
-                )
-            }
-
-            val isIp = Regex("""^\d+\.\d+\.\d+\.\d+$""").matches(host)
-            val findings = coroutineScope {
-                listOf(
-                    async { probeDns(resolvedIp, host, if (isIp) "example.com" else host, timeoutMs) },
-                    async { probeNtp(resolvedIp, timeoutMs) },
-                    async { probeStun(resolvedIp, timeoutMs) }
-                ).awaitAll()
-            }
-
-            UdpMultiScanResult(
-                host = host,
-                resolvedIp = resolvedIp,
-                findings = findings.sortedBy { it.port },
-                durationMs = System.currentTimeMillis() - start
+    suspend fun scan(
+        rawHost: String,
+        ports: List<Int> = DEFAULT_UDP_PORTS,
+        timeoutMs: Int = 1800,
+        maxConcurrency: Int = 4
+    ): UdpMultiScanResult = withContext(Dispatchers.IO) {
+        val start = System.currentTimeMillis()
+        val host = AuthorizedSecurityScanner.sanitizeHost(rawHost)
+        if (host.isEmpty() || !Regex("""^[a-zA-Z0-9.\-]+$""").matches(host)) {
+            return@withContext UdpMultiScanResult(
+                host = rawHost.trim(),
+                error = "أدخل اسم مضيف أو عنوان IP صالحاً لفحص UDP."
             )
         }
 
+        val resolvedIp = try {
+            InetAddress.getByName(host).hostAddress.orEmpty()
+        } catch (e: Exception) {
+            return@withContext UdpMultiScanResult(
+                host = host,
+                durationMs = System.currentTimeMillis() - start,
+                error = "تعذر تحليل المضيف: ${e.message ?: e.javaClass.simpleName}"
+            )
+        }
+
+        val boundedPorts = ports.distinct().filter { it in 1..65535 }.take(MAX_UDP_PORTS).ifEmpty { DEFAULT_UDP_PORTS }
+        val isIp = Regex("""^\d+\.\d+\.\d+\.\d+$""").matches(host)
+        val semaphore = Semaphore(maxConcurrency.coerceIn(1, 6))
+
+        val findings = coroutineScope {
+            boundedPorts.map { port ->
+                async {
+                    semaphore.withPermit {
+                        when (port) {
+                            53 -> probeDns(resolvedIp, host, if (isIp) "example.com" else host, timeoutMs)
+                            123 -> probeNtp(resolvedIp, timeoutMs)
+                            3478 -> probeStun(resolvedIp, timeoutMs)
+                            else -> probeGenericUdp(resolvedIp, port, timeoutMs)
+                        }
+                    }
+                }
+            }.awaitAll()
+        }
+
+        UdpMultiScanResult(
+            host = host,
+            resolvedIp = resolvedIp,
+            scannedPorts = boundedPorts,
+            findings = findings.sortedBy { it.port },
+            durationMs = System.currentTimeMillis() - start
+        )
+    }
+
     private suspend fun probeDns(ip: String, host: String, queryDomain: String, timeoutMs: Int): UdpPortFinding {
         val probe = DnsAnalyzer.probeUdpDns53(ip, queryDomain = queryDomain, timeoutMs = timeoutMs)
-        return if (probe.reachable) {
-            UdpPortFinding(
+        return when {
+            probe.reachable -> UdpPortFinding(
                 port = 53,
                 protocolName = "DNS",
-                reachable = true,
+                state = UdpPortState.OPEN,
                 responseSummary = "RCODE=${probe.rcodeLabel} (${probe.rcode}) · Answers=${probe.answerCount}${if (probe.truncated) " · TC" else ""}",
                 latencyMs = probe.latencyMs
             )
-        } else {
-            UdpPortFinding(
+            probe.error?.contains("PortUnreachable", true) == true -> UdpPortFinding(
                 port = 53,
                 protocolName = "DNS",
-                reachable = false,
+                state = UdpPortState.CLOSED,
                 responseSummary = "",
                 latencyMs = probe.latencyMs,
-                error = probe.error ?: "لا توجد استجابة UDP/53 على $host"
+                error = "أُرجعت رسالة رفض ICMP للمنفذ UDP/53."
+            )
+            else -> UdpPortFinding(
+                port = 53,
+                protocolName = "DNS",
+                state = UdpPortState.OPEN_OR_FILTERED,
+                responseSummary = "",
+                latencyMs = probe.latencyMs,
+                error = "لا توجد استجابة على UDP/53 (متوقع إذا لم يكن $host خادم DNS)."
             )
         }
     }
 
-    private fun probeNtp(ip: String, timeoutMs: Int): UdpPortFinding {
+    private fun probeNtp(ip: String, timeoutMs: Int): UdpPortFinding =
+        executeUdpProbe(
+            ip = ip,
+            port = 123,
+            protocolName = "NTP",
+            requestBytes = buildNtpClientRequest(),
+            timeoutMs = timeoutMs,
+            parser = { data, len -> parseNtpResponse(data, len) }
+        )
+
+    private fun probeStun(ip: String, timeoutMs: Int): UdpPortFinding {
+        val txId = ByteArray(12).also { Random.nextBytes(it) }
+        return executeUdpProbe(
+            ip = ip,
+            port = 3478,
+            protocolName = "STUN",
+            requestBytes = buildStunBindingRequest(txId),
+            timeoutMs = timeoutMs,
+            parser = { data, len -> parseStunResponse(data, len, txId) }
+        )
+    }
+
+    /** Safe minimal probe for custom UDP ports: connects socket to capture ICMP PortUnreachable. */
+    private fun probeGenericUdp(ip: String, port: Int, timeoutMs: Int): UdpPortFinding {
+        val protocol = UDP_SERVICE_MAP[port] ?: "UDP/$port"
         val t0 = System.currentTimeMillis()
-        val reqBytes = buildNtpClientRequest()
         return try {
             DatagramSocket().use { socket ->
                 socket.soTimeout = timeoutMs
-                val pkt = DatagramPacket(reqBytes, reqBytes.size, InetSocketAddress(InetAddress.getByName(ip), 123))
-                socket.send(pkt)
+                socket.connect(InetSocketAddress(InetAddress.getByName(ip), port))
+                val empty = ByteArray(0)
+                socket.send(DatagramPacket(empty, empty.size))
                 val buf = ByteArray(128)
                 val resp = DatagramPacket(buf, buf.size)
                 socket.receive(resp)
                 val latency = System.currentTimeMillis() - t0
-                val summary = parseNtpResponse(resp.data, resp.length)
-                if (summary != null) {
-                    UdpPortFinding(123, "NTP", true, summary, latency)
-                } else {
-                    UdpPortFinding(123, "NTP", false, "", latency, "استجابة UDP/123 غير قياسية.")
-                }
+                UdpPortFinding(port, protocol, UdpPortState.OPEN, "استجابة UDP (${resp.length} bytes)", latency)
             }
+        } catch (_: PortUnreachableException) {
+            UdpPortFinding(port, protocol, UdpPortState.CLOSED, "", System.currentTimeMillis() - t0, "المنفذ مغلق (ICMP Port Unreachable).")
+        } catch (_: SocketTimeoutException) {
+            UdpPortFinding(port, protocol, UdpPortState.OPEN_OR_FILTERED, "", System.currentTimeMillis() - t0, "انتهت المهلة دون رد (لا يُثبت الإغلاق).")
         } catch (e: Exception) {
-            UdpPortFinding(123, "NTP", false, "", System.currentTimeMillis() - t0, "لا توجد استجابة (${e.javaClass.simpleName})")
+            UdpPortFinding(port, protocol, UdpPortState.NO_RESPONSE, "", System.currentTimeMillis() - t0, e.javaClass.simpleName)
         }
     }
 
-    private fun probeStun(ip: String, timeoutMs: Int): UdpPortFinding {
+    private fun executeUdpProbe(
+        ip: String,
+        port: Int,
+        protocolName: String,
+        requestBytes: ByteArray,
+        timeoutMs: Int,
+        parser: (ByteArray, Int) -> String?
+    ): UdpPortFinding {
         val t0 = System.currentTimeMillis()
-        val txId = ByteArray(12).also { Random.nextBytes(it) }
-        val reqBytes = buildStunBindingRequest(txId)
         return try {
             DatagramSocket().use { socket ->
                 socket.soTimeout = timeoutMs
-                val pkt = DatagramPacket(reqBytes, reqBytes.size, InetSocketAddress(InetAddress.getByName(ip), 3478))
-                socket.send(pkt)
+                socket.connect(InetSocketAddress(InetAddress.getByName(ip), port))
+                socket.send(DatagramPacket(requestBytes, requestBytes.size))
                 val buf = ByteArray(256)
                 val resp = DatagramPacket(buf, buf.size)
                 socket.receive(resp)
                 val latency = System.currentTimeMillis() - t0
-                val summary = parseStunResponse(resp.data, resp.length, txId)
+                val summary = parser(resp.data, resp.length)
                 if (summary != null) {
-                    UdpPortFinding(3478, "STUN", true, summary, latency)
+                    UdpPortFinding(port, protocolName, UdpPortState.OPEN, summary, latency)
                 } else {
-                    UdpPortFinding(3478, "STUN", false, "", latency, "استجابة UDP/3478 غير قياسية.")
+                    UdpPortFinding(port, protocolName, UdpPortState.OPEN_OR_FILTERED, "", latency, "استجابة UDP/$port غير مطابقة للصيغة القياسية.")
                 }
             }
+        } catch (_: PortUnreachableException) {
+            UdpPortFinding(port, protocolName, UdpPortState.CLOSED, "", System.currentTimeMillis() - t0, "المنفذ مغلق (ICMP Port Unreachable).")
+        } catch (_: SocketTimeoutException) {
+            UdpPortFinding(port, protocolName, UdpPortState.OPEN_OR_FILTERED, "", System.currentTimeMillis() - t0, "مفتوح أو مفلتر (انتهت المهلة دون استجابة).")
         } catch (e: Exception) {
-            UdpPortFinding(3478, "STUN", false, "", System.currentTimeMillis() - t0, "لا توجد استجابة (${e.javaClass.simpleName})")
+            UdpPortFinding(port, protocolName, UdpPortState.NO_RESPONSE, "", System.currentTimeMillis() - t0, "تعذر الاستعلام (${e.javaClass.simpleName}).")
         }
     }
 
@@ -165,8 +268,8 @@ object UdpPortScanner {
     /** RFC 5389 STUN Binding Request (type 0x0001, length 0x0000, Magic Cookie 0x2112A442, 12-byte TxID). */
     internal fun buildStunBindingRequest(txId12: ByteArray): ByteArray {
         val out = ByteArray(20)
-        out[0] = 0x00; out[1] = 0x01 // Binding Request
-        out[2] = 0x00; out[3] = 0x00 // Message Length = 0
+        out[0] = 0x00; out[1] = 0x01
+        out[2] = 0x00; out[3] = 0x00
         out[4] = 0x21; out[5] = 0x12; out[6] = 0xA4.toByte(); out[7] = 0x42
         val copyLen = minOf(12, txId12.size)
         System.arraycopy(txId12, 0, out, 8, copyLen)
@@ -192,7 +295,7 @@ object UdpPortScanner {
     }
 
     fun udpResultToEvidence(host: String, result: UdpMultiScanResult): List<EvidenceEntity> {
-        return result.findings.filter { it.reachable }.map { pf ->
+        return result.findings.filter { it.state == UdpPortState.OPEN }.map { pf ->
             EvidenceEntity(
                 assetId = null,
                 assetLabel = host,

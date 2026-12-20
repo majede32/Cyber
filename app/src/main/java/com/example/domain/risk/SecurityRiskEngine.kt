@@ -216,19 +216,19 @@ object SecurityRiskEngine {
                     )
                 )
             }
-            val reviewPaths = setOf("/admin", "/metrics", "/swagger.json", "/openapi.json", "/uploads")
+            val reviewPaths = setOf("/admin", "/metrics", "/swagger.json", "/openapi.json", "/uploads", "/login", "/dashboard")
             val accessibleReview = web.wellKnownChecks.filter { it.accessible && it.path in reviewPaths }
             if (accessibleReview.isNotEmpty()) {
-                val hasAdminOrMetrics = accessibleReview.any { it.path == "/admin" || it.path == "/metrics" }
+                val hasInfraExposure = accessibleReview.any { it.path == "/metrics" || it.path == "/swagger.json" || it.path == "/openapi.json" }
                 findings.add(
                     RiskFinding(
                         id = "web_review_paths",
-                        title = "مسارات تطبيقية تتطلب مراجعة الصلاحيات (${accessibleReview.size})",
-                        severity = if (hasAdminOrMetrics) RiskSeverity.MEDIUM else RiskSeverity.LOW,
-                        confidence = 82,
+                        title = "مسارات متاحة تتطلب مراجعة سياق المصادقة (${accessibleReview.size})",
+                        severity = if (hasInfraExposure) RiskSeverity.LOW else RiskSeverity.INFO,
+                        confidence = 75,
                         source = "Web Endpoint Check",
                         evidenceDetail = accessibleReview.joinToString(", ") { "${it.path} (${it.statusCode})" },
-                        remediation = "تأكد من فرض المصادقة أو تقييد الوصول الداخلي للوحات الإدارة والمقاييس وملفات التوثيق ومسارات الرفع."
+                        remediation = "مجرد استجابة المسار (HTTP 2xx) لا يعني غياب المصادقة؛ تحقق يدوياً من فرض تسجيل الدخول أو تقييد المقاييس والتوثيق داخلياً."
                     )
                 )
             }
@@ -413,22 +413,24 @@ object SecurityRiskEngine {
             )
         }
 
-        // 4c) UDP Multi-Port Findings
-        udpResult?.takeIf { it.error == null }?.findings?.filter { it.reachable }?.forEach { uf ->
-            if (uf.port == 123 || uf.port == 3478) {
-                findings.add(
-                    RiskFinding(
-                        id = "udp_open_${uf.port}",
-                        title = "خدمة UDP/${uf.port} (${uf.protocolName}) تستجيب على الهدف",
-                        severity = RiskSeverity.INFO,
-                        confidence = 90,
-                        source = "UDP Multi-Port Scanner",
-                        evidenceDetail = "${udpResult.host}:${uf.port} · ${uf.responseSummary} (${uf.latencyMs}ms)",
-                        remediation = "تأكد أن هذه الخدمة مطلوبة ومقيّدة بالشبكات المصرّح بها لتقليل سطح التعرض."
+        // 4c) UDP Multi-Port Findings (strictly OPEN responses only — never flag timeouts as issues)
+        udpResult?.takeIf { it.error == null }?.findings
+            ?.filter { it.state == com.example.domain.network.UdpPortState.OPEN }
+            ?.forEach { uf ->
+                if (uf.port != 53) {
+                    findings.add(
+                        RiskFinding(
+                            id = "udp_open_${uf.port}",
+                            title = "خدمة UDP/${uf.port} (${uf.protocolName}) مفتوحة وتستجيب",
+                            severity = RiskSeverity.INFO,
+                            confidence = 90,
+                            source = "UDP Multi-Port Scanner",
+                            evidenceDetail = "${udpResult.host}:${uf.port} · ${uf.responseSummary} (${uf.latencyMs}ms)",
+                            remediation = "تأكد أن هذه الخدمة مطلوبة ومقيّدة بالشبكات المصرّح بها لتقليل سطح التعرض."
+                        )
                     )
-                )
+                }
             }
-        }
 
         // 4d) Cross-Signal Finding Correlation
         val missingHsts = webResult?.takeIf { it.error == null }
@@ -519,7 +521,10 @@ object SecurityRiskEngine {
             compareByDescending<RiskFinding> { it.severity.weight }
                 .thenByDescending { it.confidence }
         )
-        val penalty = sorted.sumOf { it.severity.weight }.coerceAtMost(100)
+        // Confidence-weighted penalty ties score directly to observation certainty
+        val penalty = sorted.sumOf { f ->
+            kotlin.math.round(f.severity.weight * (f.confidence.coerceIn(10, 100) / 100.0)).toInt()
+        }.coerceAtMost(100)
         val postureScore = (100 - penalty).coerceIn(0, 100)
 
         val crit = sorted.count { it.severity == RiskSeverity.CRITICAL }
@@ -529,11 +534,12 @@ object SecurityRiskEngine {
         val info = sorted.count { it.severity == RiskSeverity.INFO }
 
         val breakdown = buildList {
-            if (crit > 0) add("$crit حرجة (-${crit * RiskSeverity.CRITICAL.weight})")
-            if (high > 0) add("$high عالية (-${high * RiskSeverity.HIGH.weight})")
-            if (med > 0) add("$med متوسطة (-${med * RiskSeverity.MEDIUM.weight})")
-            if (low > 0) add("$low منخفضة (-${low * RiskSeverity.LOW.weight})")
-            if (info > 0) add("$info معلوماتية (-${info * RiskSeverity.INFO.weight})")
+            if (crit > 0) add("$crit حرجة")
+            if (high > 0) add("$high عالية")
+            if (med > 0) add("$med متوسطة")
+            if (low > 0) add("$low منخفضة")
+            if (info > 0) add("$info معلوماتية")
+            if (penalty > 0) add("خصم موزون بالثقة: -$penalty")
         }
 
         val levelLabel = when {

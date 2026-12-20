@@ -131,17 +131,31 @@ class CyberLabViewModel(application: Application) : AndroidViewModel(application
         _selectedTab.value = tab
     }
 
+    private var activeScanJob: kotlinx.coroutines.Job? = null
+
     // --- Multi-Stage Security Scan Controller ---
     fun runMultiStageScan(target: String, config: ScanStageConfig) {
-        viewModelScope.launch {
-            scanController.runFullScan(target, config)
-            val s = scanController.state.value
-            if (s.errorMessage != null) {
-                _toastMessage.emit(s.errorMessage)
-            } else {
-                _toastMessage.emit("اكتمل الفحص الأمني — افتح تبويب المخاطر لمراجعة التقييم.")
+        activeScanJob?.cancel()
+        activeScanJob = viewModelScope.launch {
+            try {
+                scanController.runFullScan(target, config)
+                val s = scanController.state.value
+                if (s.errorMessage != null) {
+                    _toastMessage.emit(s.errorMessage)
+                } else {
+                    _toastMessage.emit("اكتمل الفحص الأمني — افتح تبويب المخاطر لمراجعة التقييم.")
+                }
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                scanController.markCancelled()
+                _toastMessage.emit("تم إيقاف الفحص.")
             }
         }
+    }
+
+    fun cancelMultiStageScan() {
+        activeScanJob?.cancel()
+        activeScanJob = null
+        scanController.markCancelled()
     }
 
     fun ingestAllScanEvidence(assetId: Long? = null) {
