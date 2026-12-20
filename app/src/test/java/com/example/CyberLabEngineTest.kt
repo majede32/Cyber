@@ -370,9 +370,69 @@ class CyberLabEngineTest {
         assertEquals(0, report.score)
         assertEquals(3, report.criticalCount) // Telnet, Redis, Expired TLS
         assertTrue(report.highCount >= 5)     // Self-signed, Hostname mismatch, Weak protocol, Weak cipher, SPF +all
-        assertTrue(report.mediumCount >= 4)   // Headers, TRACE, CORS, Cookie
+        assertTrue(report.mediumCount >= 3)   // Headers, TRACE, Cookie (public CORS wildcard is INFO)
+        assertEquals(RiskSeverity.INFO, report.findings.first { it.id == "web_cors_wildcard" }.severity)
         assertTrue(report.findings.all { it.confidence in 1..100 })
         assertEquals(RiskSeverity.CRITICAL, report.findings.first().severity)
+    }
+
+    @Test
+    fun udpPortScanner_ssdpBuilderAndParser_workAccurately() {
+        val reqText = String(com.example.domain.network.UdpPortScanner.buildSsdpSearchRequest("239.255.255.250"), Charsets.US_ASCII)
+        assertTrue(reqText.startsWith("M-SEARCH * HTTP/1.1"))
+        assertTrue(reqText.contains("HOST: 239.255.255.250:1900"))
+        assertTrue(reqText.contains("ST: ssdp:all"))
+
+        val sampleResp = "HTTP/1.1 200 OK\r\nSERVER: Linux/5.4 UPnP/1.0 MiniUPnPd/2.1\r\nST: upnp:rootdevice\r\n\r\n".toByteArray(Charsets.US_ASCII)
+        val parsed = com.example.domain.network.UdpPortScanner.parseSsdpResponse(sampleResp, sampleResp.size)
+        assertNotNull(parsed)
+        assertTrue(parsed!!.contains("MiniUPnPd/2.1"))
+    }
+
+    @Test
+    fun redirectAnalyzer_evaluateHops_detectsHttpsDowngradeAndCrossOrigin() {
+        val result = com.example.domain.network.RedirectAnalyzer.evaluateHops(
+            listOf(
+                com.example.domain.network.RedirectHop("https://app.example.com/", 301, "http://cdn.other.org/landing"),
+                com.example.domain.network.RedirectHop("http://cdn.other.org/landing", 200, "")
+            )
+        )
+        assertTrue(result.hasHttpsDowngrade)
+        assertTrue(result.hasCrossOriginRedirect)
+        assertEquals("http://cdn.other.org/landing", result.finalUrl)
+    }
+
+    @Test
+    fun scanner_smartCorsAndErrorDisclosure_detectAccurately() {
+        assertEquals("SAFE", AuthorizedSecurityScanner.evaluateCorsRisk("https://app.example.com", false))
+        assertEquals("PUBLIC_WILDCARD", AuthorizedSecurityScanner.evaluateCorsRisk("*", false))
+        assertEquals("WILDCARD_WITH_CREDENTIALS", AuthorizedSecurityScanner.evaluateCorsRisk("*", true))
+
+        val hints = AuthorizedSecurityScanner.detectErrorDisclosure("Fatal error: Uncaught Exception · SQL syntax error near ''")
+        assertTrue(hints.size >= 2)
+        assertTrue(AuthorizedSecurityScanner.detectErrorDisclosure("<html><body>Hello</body></html>").isEmpty())
+    }
+
+    @Test
+    fun riskEngine_flagsCorsWithCredentialsHttpsDowngradeAndErrorDisclosure() {
+        val web = WebFingerprintResult(
+            targetUrl = "https://lab.local",
+            finalUrl = "https://lab.local",
+            statusCode = 200,
+            latencyMs = 20,
+            corsWildcard = true,
+            corsAllowCredentials = true,
+            redirectAudit = com.example.domain.network.RedirectAuditResult(
+                hops = listOf(com.example.domain.network.RedirectHop("https://lab.local", 302, "http://lab.local/home")),
+                finalUrl = "http://lab.local/home",
+                hasHttpsDowngrade = true
+            ),
+            errorDisclosureHints = listOf("تلميح خطأ SQL في محتوى الصفحة")
+        )
+        val report = SecurityRiskEngine.evaluate(webResult = web)
+        assertEquals(RiskSeverity.HIGH, report.findings.first { it.id == "web_cors_wildcard_creds" }.severity)
+        assertEquals(RiskSeverity.HIGH, report.findings.first { it.id == "web_https_downgrade" }.severity)
+        assertEquals(RiskSeverity.LOW, report.findings.first { it.id == "web_error_disclosure" }.severity)
     }
 
     @Test

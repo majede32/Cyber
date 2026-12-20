@@ -89,11 +89,14 @@ data class WebFingerprintResult(
     val securityHeaders: List<SecurityHeaderCheck> = emptyList(),
     val detectedTech: List<TechIndicator> = emptyList(),
     val corsWildcard: Boolean = false,
+    val corsAllowCredentials: Boolean = false,
     val allowedHttpMethods: List<String> = emptyList(),
     val dangerousHttpMethods: List<String> = emptyList(),
     val methodsAudit: HttpMethodsAuditResult? = null,
     val cookieWarnings: List<String> = emptyList(),
     val wellKnownChecks: List<WellKnownPathCheck> = emptyList(),
+    val redirectAudit: RedirectAuditResult? = null,
+    val errorDisclosureHints: List<String> = emptyList(),
     val tlsInfo: TlsCertificateInfo? = null,
     val error: String? = null
 )
@@ -392,7 +395,11 @@ object AuthorizedSecurityScanner {
                 }
 
                 val tech = detectTechnologies(server, poweredBy, generator, headersConcat, bodySample)
-                val corsWildcard = conn.getHeaderField("Access-Control-Allow-Origin")?.trim() == "*"
+                val corsOrigin = conn.getHeaderField("Access-Control-Allow-Origin")?.trim().orEmpty()
+                val corsWildcard = corsOrigin == "*"
+                val corsAllowCreds = conn.getHeaderField("Access-Control-Allow-Credentials")
+                    ?.trim()
+                    .equals("true", ignoreCase = true)
                 val isHttps = finalUrl.startsWith("https://", true)
                 val cookieWarnings = inspectCookies(conn.headerFields, isHttps)
                 val originBase = runCatching {
@@ -402,6 +409,10 @@ object AuthorizedSecurityScanner {
                 }.getOrDefault(normalizedUrl.trimEnd('/'))
                 val wellKnown = checkStandardMetadataPaths(originBase)
                 val methodsAudit = checkAllowedHttpMethods(originBase)
+                val redirectAudit = runCatching {
+                    RedirectAnalyzer.trace(normalizedUrl, maxHops = 5, timeoutMs = 2500)
+                }.getOrNull()
+                val errorHints = detectErrorDisclosure(bodySample)
 
                 WebFingerprintResult(
                     targetUrl = normalizedUrl,
@@ -414,11 +425,14 @@ object AuthorizedSecurityScanner {
                     securityHeaders = securityChecks,
                     detectedTech = tech,
                     corsWildcard = corsWildcard,
+                    corsAllowCredentials = corsAllowCreds,
                     allowedHttpMethods = methodsAudit.allowedMethods,
                     dangerousHttpMethods = methodsAudit.dangerousMethods,
                     methodsAudit = methodsAudit,
                     cookieWarnings = cookieWarnings,
                     wellKnownChecks = wellKnown,
+                    redirectAudit = redirectAudit,
+                    errorDisclosureHints = errorHints,
                     tlsInfo = tlsInfo
                 )
             } catch (e: Exception) {
@@ -452,6 +466,31 @@ object AuthorizedSecurityScanner {
             }
         }
         return warnings.take(5)
+    }
+
+    internal fun evaluateCorsRisk(originHeader: String, allowCredentials: Boolean): String {
+        val origin = originHeader.trim()
+        return when {
+            origin == "*" && allowCredentials -> "WILDCARD_WITH_CREDENTIALS"
+            origin == "*" -> "PUBLIC_WILDCARD"
+            else -> "SAFE"
+        }
+    }
+
+    internal fun detectErrorDisclosure(body: String): List<String> {
+        if (body.isBlank()) return emptyList()
+        val signatures = listOf(
+            "SQL syntax" to "تلميح خطأ SQL في محتوى الصفحة",
+            "Warning: mysqli" to "تحذير MySQL/PHP مكشوف في الاستجابة",
+            "Fatal error:" to "خطأ Fatal (PHP) مكشوف في الاستجابة",
+            "Traceback (most recent call last)" to "تتبع مكدس Python مكشوف في الاستجابة",
+            "NullPointerException" to "استثناء Java/Kotlin NullPointerException مكشوف",
+            "ORA-" to "رمز خطأ Oracle (ORA-) مكشوف في الاستجابة"
+        )
+        return signatures
+            .filter { (token, _) -> body.contains(token, ignoreCase = true) }
+            .map { (_, label) -> label }
+            .distinct()
     }
 
     internal fun evaluateSecurityHeader(name: String, rawValue: String): SecurityHeaderCheck {

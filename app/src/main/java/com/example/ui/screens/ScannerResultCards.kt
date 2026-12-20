@@ -67,6 +67,7 @@ fun UdpScanResultCard(udp: UdpMultiScanResult) {
                         UdpPortState.CLOSED -> SlateNoMatch to SlateContainer
                         UdpPortState.OPEN_OR_FILTERED -> AmberSoft to AmberContainer
                         UdpPortState.NO_RESPONSE -> SlateNoMatch to SlateContainer
+                        UdpPortState.ERROR -> CrimsonSoft to CrimsonContainer
                     }
                     Surface(
                         shape = RoundedCornerShape(8.dp),
@@ -167,7 +168,38 @@ fun WebResultCard(web: WebFingerprintResult) {
             if (web.poweredByHeader.isNotBlank()) LtrTechText("X-Powered-By: ${web.poweredByHeader}", color = TealSecondary)
             if (web.corsWildcard) {
                 Spacer(modifier = Modifier.height(4.dp))
-                StatusPill("CORS مفتوح (*)", AmberSoft, AmberContainer, showDot = false)
+                if (web.corsAllowCredentials) {
+                    StatusPill("CORS * + Credentials (عالي)", CrimsonSoft, CrimsonContainer, showDot = false)
+                } else {
+                    StatusPill("CORS عام (*) — مراجعة سياقية", CyanPulse, SlateContainer, showDot = false)
+                }
+            }
+            web.redirectAudit?.takeIf { it.hops.isNotEmpty() }?.let { ra ->
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "سلسلة إعادة التوجيه (${ra.hops.size} قفزة):",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (ra.hasHttpsDowngrade) CrimsonSoft else TextPrimary
+                )
+                if (ra.hasHttpsDowngrade) {
+                    Text("⚠ تم رصد خفض من HTTPS إلى HTTP أثناء التوجيه!", style = MaterialTheme.typography.bodySmall, color = CrimsonSoft)
+                }
+                if (ra.hasCrossOriginRedirect) {
+                    Text("• يتضمن إعادة توجيه إلى نطاق مختلف (Cross-Origin).", style = MaterialTheme.typography.bodySmall, color = AmberSoft)
+                }
+                if (ra.tooManyRedirects) {
+                    Text("• تجاوز الحد الأقصى لعدد القفزات (5).", style = MaterialTheme.typography.bodySmall, color = AmberSoft)
+                }
+                if (ra.finalUrl.isNotBlank()) {
+                    LtrTechText("Final: ${ra.finalUrl}", color = TextSecondary)
+                }
+            }
+            if (web.errorDisclosureHints.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text("تلميحات أخطاء مكشوفة في HTML:", style = MaterialTheme.typography.labelMedium, color = AmberSoft)
+                web.errorDisclosureHints.forEach { hint ->
+                    Text("• $hint", style = MaterialTheme.typography.bodySmall, color = AmberSoft)
+                }
             }
             if (web.detectedTech.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(8.dp))
@@ -287,11 +319,13 @@ fun DnsResultCard(dns: DnsAnalysisResult) {
         SectionHeader(
             title = "تحليل DNS (${if (dns.dohAvailable) "محلي + DoH" else "محلي"})",
             icon = Icons.Outlined.Dns,
-            subtitle = if (dns.error != null) dns.error else "${dns.aRecords.size} A · ${dns.mxRecords.size} MX · ${dns.latencyMs}ms"
+            subtitle = if (dns.error != null) dns.error else "${dns.aRecords.size} A · ${dns.aaaaRecords.size} AAAA · ${dns.mxRecords.size} MX · ${dns.latencyMs}ms"
         )
         if (dns.error == null) {
             Spacer(modifier = Modifier.height(8.dp))
             if (dns.aRecords.isNotEmpty()) LtrTechText("A: ${dns.aRecords.joinToString(", ")}", color = EmeraldSoft)
+            if (dns.aaaaRecords.isNotEmpty()) LtrTechText("AAAA: ${dns.aaaaRecords.take(3).joinToString(", ")}", color = CyanPulse)
+            if (dns.cnameRecords.isNotEmpty()) LtrTechText("CNAME: ${dns.cnameRecords.take(3).joinToString(", ")}", color = TealSecondary)
             if (dns.nsRecords.isNotEmpty()) LtrTechText("NS: ${dns.nsRecords.take(3).joinToString(", ")}", color = TextSecondary)
             if (dns.mxRecords.isNotEmpty()) LtrTechText("MX: ${dns.mxRecords.take(3).joinToString(", ")}", color = TextSecondary)
             if (dns.dohAvailable) {

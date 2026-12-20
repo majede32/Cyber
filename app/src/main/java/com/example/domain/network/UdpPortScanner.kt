@@ -24,7 +24,8 @@ enum class UdpPortState(val labelAr: String) {
     OPEN("مفتوح (استجاب)"),
     CLOSED("مغلق (ICMP)"),
     OPEN_OR_FILTERED("مفتوح أو مفلتر"),
-    NO_RESPONSE("لا استجابة")
+    NO_RESPONSE("لا استجابة"),
+    ERROR("خطأ")
 }
 
 data class UdpPortFinding(
@@ -54,7 +55,7 @@ data class UdpMultiScanResult(
  */
 object UdpPortScanner {
 
-    val DEFAULT_UDP_PORTS: List<Int> = listOf(53, 123, 3478)
+    val DEFAULT_UDP_PORTS: List<Int> = listOf(53, 123, 1900, 3478, 5353)
     const val MAX_UDP_PORTS = 16
 
     private val UDP_SERVICE_MAP = mapOf(
@@ -125,7 +126,9 @@ object UdpPortScanner {
                         when (port) {
                             53 -> probeDns(resolvedIp, host, if (isIp) "example.com" else host, timeoutMs)
                             123 -> probeNtp(resolvedIp, timeoutMs)
+                            1900 -> probeSsdp(resolvedIp, timeoutMs)
                             3478 -> probeStun(resolvedIp, timeoutMs)
+                            5353 -> probeMdns(resolvedIp, timeoutMs)
                             else -> probeGenericUdp(resolvedIp, port, timeoutMs)
                         }
                     }
@@ -193,6 +196,51 @@ object UdpPortScanner {
         )
     }
 
+    /** Strictly read-only SSDP M-SEARCH discovery probe (UDP/1900). */
+    private fun probeSsdp(ip: String, timeoutMs: Int): UdpPortFinding =
+        executeUdpProbe(
+            ip = ip,
+            port = 1900,
+            protocolName = "SSDP",
+            requestBytes = buildSsdpSearchRequest(ip),
+            timeoutMs = timeoutMs,
+            parser = { data, len -> parseSsdpResponse(data, len) }
+        )
+
+    /** Strictly read-only mDNS DNS-SD services PTR query (UDP/5353). */
+    private fun probeMdns(ip: String, timeoutMs: Int): UdpPortFinding {
+        val req = DnsAnalyzer.buildDnsQueryPacket("_services._dns-sd._udp.local", 0)
+        return executeUdpProbe(
+            ip = ip,
+            port = 5353,
+            protocolName = "mDNS",
+            requestBytes = req,
+            timeoutMs = timeoutMs,
+            parser = { data, len ->
+                DnsAnalyzer.parseDnsResponseHeader(data, len, expectedTxId = null)?.let {
+                    "mDNS RCODE=${it.rcodeLabel} · Answers=${it.answerCount}"
+                }
+            }
+        )
+    }
+
+    internal fun buildSsdpSearchRequest(host: String): ByteArray =
+        ("M-SEARCH * HTTP/1.1\r\n" +
+            "HOST: $host:1900\r\n" +
+            "MAN: \"ssdp:discover\"\r\n" +
+            "MX: 1\r\n" +
+            "ST: ssdp:all\r\n\r\n").toByteArray(Charsets.US_ASCII)
+
+    internal fun parseSsdpResponse(bytes: ByteArray, length: Int): String? {
+        if (length <= 0) return null
+        val text = String(bytes, 0, minOf(length, 256), Charsets.US_ASCII)
+        if (!text.startsWith("HTTP/1.1 200", ignoreCase = true) && !text.contains("ST:", ignoreCase = true)) {
+            return null
+        }
+        val serverLine = text.lineSequence().firstOrNull { it.startsWith("SERVER:", ignoreCase = true) }?.trim()
+        return serverLine?.take(80) ?: "SSDP Discovery Response"
+    }
+
     /** Safe minimal probe for custom UDP ports: connects socket to capture ICMP PortUnreachable. */
     private fun probeGenericUdp(ip: String, port: Int, timeoutMs: Int): UdpPortFinding {
         val protocol = UDP_SERVICE_MAP[port] ?: "UDP/$port"
@@ -214,7 +262,7 @@ object UdpPortScanner {
         } catch (_: SocketTimeoutException) {
             UdpPortFinding(port, protocol, UdpPortState.OPEN_OR_FILTERED, "", System.currentTimeMillis() - t0, "انتهت المهلة دون رد (لا يُثبت الإغلاق).")
         } catch (e: Exception) {
-            UdpPortFinding(port, protocol, UdpPortState.NO_RESPONSE, "", System.currentTimeMillis() - t0, e.javaClass.simpleName)
+            UdpPortFinding(port, protocol, UdpPortState.ERROR, "", System.currentTimeMillis() - t0, "خطأ أثناء الاستعلام (${e.javaClass.simpleName}).")
         }
     }
 
@@ -248,7 +296,7 @@ object UdpPortScanner {
         } catch (_: SocketTimeoutException) {
             UdpPortFinding(port, protocolName, UdpPortState.OPEN_OR_FILTERED, "", System.currentTimeMillis() - t0, "مفتوح أو مفلتر (انتهت المهلة دون استجابة).")
         } catch (e: Exception) {
-            UdpPortFinding(port, protocolName, UdpPortState.NO_RESPONSE, "", System.currentTimeMillis() - t0, "تعذر الاستعلام (${e.javaClass.simpleName}).")
+            UdpPortFinding(port, protocolName, UdpPortState.ERROR, "", System.currentTimeMillis() - t0, "خطأ أثناء الاستعلام (${e.javaClass.simpleName}).")
         }
     }
 

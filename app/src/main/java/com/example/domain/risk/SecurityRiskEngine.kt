@@ -177,16 +177,54 @@ object SecurityRiskEngine {
                     )
                 )
             }
-            if (web.corsWildcard) {
+            if (web.corsWildcard && web.corsAllowCredentials) {
+                findings.add(
+                    RiskFinding(
+                        id = "web_cors_wildcard_creds",
+                        title = "سياسة CORS خطيرة: سماح شامل (*) مع السماح ببيانات الاعتماد",
+                        severity = RiskSeverity.HIGH,
+                        confidence = 96,
+                        source = "Web Analyzer",
+                        evidenceDetail = "Access-Control-Allow-Origin: * + Access-Control-Allow-Credentials: true",
+                        remediation = "امنع استخدام (*) مع Allow-Credentials: true وحدّد قائمة نطاقات موثوقة صريحة."
+                    )
+                )
+            } else if (web.corsWildcard) {
                 findings.add(
                     RiskFinding(
                         id = "web_cors_wildcard",
-                        title = "سياسة CORS مفتوحة للجميع (*)",
-                        severity = RiskSeverity.MEDIUM,
-                        confidence = 95,
+                        title = "سياسة CORS مفتوحة للعامة (*) دون بيانات اعتماد",
+                        severity = RiskSeverity.INFO,
+                        confidence = 85,
                         source = "Web Analyzer",
-                        evidenceDetail = "Access-Control-Allow-Origin: *",
-                        remediation = "قيّد النطاقات المسموح لها في CORS بدلاً من السماح لجميع الأصول."
+                        evidenceDetail = "Access-Control-Allow-Origin: * (Allow-Credentials ليس true)",
+                        remediation = "قد يكون هذا مقبولاً للموارد العامة فقط؛ راجع النطاقات إن كانت الواجهة تُعيد بيانات حساسة أو مخصّصة."
+                    )
+                )
+            }
+            if (web.redirectAudit?.hasHttpsDowngrade == true) {
+                findings.add(
+                    RiskFinding(
+                        id = "web_https_downgrade",
+                        title = "إعادة توجيه تُخفّض الاتصال من HTTPS إلى HTTP غير المشفّر",
+                        severity = RiskSeverity.HIGH,
+                        confidence = 94,
+                        source = "Redirect Audit",
+                        evidenceDetail = web.redirectAudit.hops.joinToString(" → ") { "${it.statusCode}:${it.url}" },
+                        remediation = "حافظ على استخدام HTTPS في جميع مراحل إعادة التوجيه وفعّل HSTS لمنع الخفض."
+                    )
+                )
+            }
+            if (web.errorDisclosureHints.isNotEmpty()) {
+                findings.add(
+                    RiskFinding(
+                        id = "web_error_disclosure",
+                        title = "احتمال كشف تفاصيل أخطاء تقنية في استجابة الصفحة (${web.errorDisclosureHints.size})",
+                        severity = RiskSeverity.LOW,
+                        confidence = 78,
+                        source = "Web Analyzer",
+                        evidenceDetail = web.errorDisclosureHints.joinToString(" | "),
+                        remediation = "عطّل وضع التصحيح (debug) وعرض رسائل الأخطاء التفصيلية في بيئة الإنتاج."
                     )
                 )
             }

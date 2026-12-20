@@ -6,6 +6,8 @@ import kotlinx.coroutines.withContext
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.HttpURLConnection
+import java.net.Inet4Address
+import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.URL
@@ -28,6 +30,8 @@ data class UdpDnsProbeResult(
 data class DnsAnalysisResult(
     val host: String,
     val aRecords: List<String> = emptyList(),
+    val aaaaRecords: List<String> = emptyList(),
+    val cnameRecords: List<String> = emptyList(),
     val mxRecords: List<String> = emptyList(),
     val nsRecords: List<String> = emptyList(),
     val txtRecords: List<String> = emptyList(),
@@ -67,12 +71,19 @@ object DnsAnalyzer {
             }
 
             val start = System.currentTimeMillis()
-            val localAddresses = runCatching {
-                InetAddress.getAllByName(host).mapNotNull { it.hostAddress }.distinct()
+            val localInet = runCatching {
+                InetAddress.getAllByName(host).toList()
             }.getOrDefault(emptyList())
+            val localIpv4 = localInet.filterIsInstance<Inet4Address>()
+                .mapNotNull { it.hostAddress }
+                .distinct()
+            val localIpv6 = localInet.filterIsInstance<Inet6Address>()
+                .mapNotNull { it.hostAddress?.substringBefore('%') }
+                .distinct()
 
             var dohOk = false
             var dnssecAd: Boolean? = null
+            var cname = emptyList<String>()
             var mx = emptyList<String>()
             var ns = emptyList<String>()
             var txt = emptyList<String>()
@@ -84,6 +95,7 @@ object DnsAnalyzer {
                 if (aQuery != null) {
                     dohOk = true
                     dnssecAd = aQuery.adFlag
+                    cname = queryDoh(host, "CNAME", timeoutMs)?.answers.orEmpty()
                     mx = queryDoh(host, "MX", timeoutMs)?.answers.orEmpty()
                     ns = queryDoh(host, "NS", timeoutMs)?.answers.orEmpty()
                     txt = queryDoh(host, "TXT", timeoutMs)?.answers.orEmpty()
@@ -116,7 +128,9 @@ object DnsAnalyzer {
 
             DnsAnalysisResult(
                 host = host,
-                aRecords = localAddresses,
+                aRecords = localIpv4,
+                aaaaRecords = localIpv6,
+                cnameRecords = cname,
                 mxRecords = mx,
                 nsRecords = ns,
                 txtRecords = txt.take(10),
@@ -130,7 +144,7 @@ object DnsAnalyzer {
                 latencyMs = System.currentTimeMillis() - start,
                 dohAvailable = dohOk,
                 udpProbe = udpProbe,
-                error = if (localAddresses.isEmpty() && !dohOk && !udpProbe.reachable) "تعذر تحليل النطاق محلياً." else null
+                error = if (localIpv4.isEmpty() && localIpv6.isEmpty() && !dohOk && !udpProbe.reachable) "تعذر تحليل النطاق محلياً." else null
             )
         }
 
@@ -265,7 +279,7 @@ object DnsAnalyzer {
         val items = mutableListOf<EvidenceEntity>()
         if (dns.error == null && dns.dohAvailable) {
             val summary = buildString {
-                append("A=${dns.aRecords.size} MX=${dns.mxRecords.size} NS=${dns.nsRecords.size} | ")
+                append("A=${dns.aRecords.size} AAAA=${dns.aaaaRecords.size} CNAME=${dns.cnameRecords.size} MX=${dns.mxRecords.size} NS=${dns.nsRecords.size} | ")
                 append("SPF=${if (dns.spfRecord.isNotBlank()) "YES" else "NO"} | ")
                 append("DMARC=${if (dns.dmarcRecord.isNotBlank()) "YES" else "NO"} | ")
                 append("CAA=${dns.caaRecords.size} | DNSSEC=${dns.dnssecValidated}")

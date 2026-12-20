@@ -39,6 +39,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -59,6 +60,7 @@ import com.example.domain.evidence.UnifiedAnalysisSummary
 import com.example.domain.network.NetworkSnapshot
 import com.example.domain.risk.RiskPostureReport
 import com.example.domain.scanner.MultiStageScanState
+import com.example.domain.tools.ToolHealthChecker
 import com.example.ui.CyberTab
 import com.example.ui.components.CyberCard
 import com.example.ui.components.MetricTile
@@ -326,51 +328,45 @@ fun DashboardScreen(
                 }
             }
 
-            // Active Analyzers Matrix
+            // Active Analyzers Matrix (Real Runtime Health Check)
             item {
+                val engineStatuses = remember(networkSnapshot.isConnected) {
+                    ToolHealthChecker.checkAll(networkSnapshot.isConnected)
+                }
                 CyberCard {
                     SectionHeader(
-                        title = "المحركات الأمنية النشطة",
+                        title = "حالة المحركات الأمنية (Health Check)",
                         icon = Icons.Outlined.Memory,
-                        subtitle = "بنية معيارية محلية بـ Kotlin Native"
+                        subtitle = "${engineStatuses.count { it.available }}/${engineStatuses.size} جاهز · Kotlin Native"
                     )
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    EngineStatusRow(
-                        name = "فحص المنافذ والخدمات (TCP / UDP)",
-                        detail = "TCP 22 منفذ + Banner · UDP 53/123/3478 (DNS/NTP/STUN)",
-                        status = if (networkSnapshot.isConnected) "جاهز" else "غير متصل",
-                        isActive = networkSnapshot.isConnected,
-                        icon = Icons.Outlined.Lan,
-                        onClick = { onNavigate(CyberTab.SCANNER) }
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    EngineStatusRow(
-                        name = "بصمة الويب وتدقيق HTTP",
-                        detail = "CMS · Headers · Cookies · OPTIONS · 20 مسار HEAD",
-                        status = "جاهز",
-                        isActive = true,
-                        icon = Icons.Outlined.Public,
-                        onClick = { onNavigate(CyberTab.SCANNER) }
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    EngineStatusRow(
-                        name = "محلل TLS/SSL وDNS",
-                        detail = "صلاحية الشهادة والتشفير · SPF / DMARC / DNSSEC",
-                        status = "جاهز",
-                        isActive = true,
-                        icon = Icons.Outlined.Lock,
-                        onClick = { onNavigate(CyberTab.SCANNER) }
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    EngineStatusRow(
-                        name = "محرك الأدلة والمخاطر",
-                        detail = "تعارضات: ${unifiedSummary.totalConflicts} · متوسط الثقة: ${unifiedSummary.averageConfidence}%",
-                        status = "نشط",
-                        isActive = true,
-                        icon = Icons.Outlined.Hub,
-                        onClick = { onNavigate(CyberTab.RISK) }
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        engineStatuses.forEach { eng ->
+                            val icon = when (eng.id) {
+                                "tcp_scanner" -> Icons.Outlined.Lan
+                                "udp_scanner" -> Icons.Outlined.Hub
+                                "web_security" -> Icons.Outlined.Public
+                                "tls_analyzer" -> Icons.Outlined.Lock
+                                "dns_analyzer" -> Icons.Outlined.Dns
+                                else -> Icons.Outlined.Security
+                            }
+                            val targetTab = if (eng.id == "risk_engine") CyberTab.RISK else CyberTab.SCANNER
+                            val extraDetail = if (eng.id == "risk_engine") {
+                                "${eng.detail} · تعارضات: ${unifiedSummary.totalConflicts} · ثقة: ${unifiedSummary.averageConfidence}%"
+                            } else {
+                                "${eng.version} — ${eng.detail}"
+                            }
+                            EngineStatusRow(
+                                name = eng.name,
+                                detail = extraDetail,
+                                status = if (eng.available) "جاهز" else "غير متاح",
+                                isActive = eng.available,
+                                icon = icon,
+                                onClick = { onNavigate(targetTab) }
+                            )
+                        }
+                    }
                 }
             }
 
