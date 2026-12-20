@@ -12,7 +12,10 @@ import com.example.data.repository.CyberLabRepository
 import com.example.domain.evidence.UnifiedAnalysisSummary
 import com.example.domain.evidence.UnifiedEvidenceEngine
 import com.example.domain.network.AuthorizedSecurityScanner
+import com.example.domain.network.DiscoveredHost
 import com.example.domain.network.DnsLookupResult
+import com.example.domain.network.LanDiscoveryResult
+import com.example.domain.network.LocalHostDiscovery
 import com.example.domain.network.NetworkDiagnosticsProvider
 import com.example.domain.network.NetworkSnapshot
 import com.example.domain.network.PortFinding
@@ -24,6 +27,9 @@ import com.example.domain.risk.SecurityRiskEngine
 import com.example.domain.scanner.MultiStageScanState
 import com.example.domain.scanner.ScanStageConfig
 import com.example.domain.scanner.SecurityScanController
+import com.example.domain.scheduler.AuditScheduleConfig
+import com.example.domain.scheduler.AuditScheduler
+import com.example.domain.scheduler.ScheduledAuditRecord
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -123,8 +129,25 @@ class CyberLabViewModel(application: Application) : AndroidViewModel(application
     private val _toastMessage = MutableSharedFlow<String>()
     val toastMessage: SharedFlow<String> = _toastMessage.asSharedFlow()
 
+    private val _lanDiscoveryResult = MutableStateFlow<LanDiscoveryResult?>(null)
+    val lanDiscoveryResult: StateFlow<LanDiscoveryResult?> = _lanDiscoveryResult.asStateFlow()
+
+    private val _isDiscoveringLan = MutableStateFlow(false)
+    val isDiscoveringLan: StateFlow<Boolean> = _isDiscoveringLan.asStateFlow()
+
+    private val _lanProgress = MutableStateFlow(0 to 0)
+    val lanProgress: StateFlow<Pair<Int, Int>> = _lanProgress.asStateFlow()
+
+    private val _scheduleConfig = MutableStateFlow(AuditScheduleConfig())
+    val scheduleConfig: StateFlow<AuditScheduleConfig> = _scheduleConfig.asStateFlow()
+
+    private val _auditHistory = MutableStateFlow<List<ScheduledAuditRecord>>(emptyList())
+    val auditHistory: StateFlow<List<ScheduledAuditRecord>> = _auditHistory.asStateFlow()
+
     init {
         refreshNetworkSnapshot()
+        _scheduleConfig.value = AuditScheduler.loadConfig(application)
+        _auditHistory.value = AuditScheduler.loadHistory(application)
     }
 
     fun selectTab(tab: CyberTab) {
@@ -168,6 +191,82 @@ class CyberLabViewModel(application: Application) : AndroidViewModel(application
             items.forEach { repository.saveEvidence(it) }
             _toastMessage.emit("تم حفظ ${items.size} دليل تقني وتحديث ربط الأدلة.")
         }
+    }
+
+    // --- Defensive LAN Host Discovery (RFC1918 only) ---
+    private var activeLanJob: kotlinx.coroutines.Job? = null
+
+    fun startLanDiscovery(prefixOrIp: String) {
+        activeLanJob?.cancel()
+        _isDiscoveringLan.value = true
+        _lanProgress.value = 0 to 254
+        activeLanJob = viewModelScope.launch {
+            try {
+                val res = LocalHostDiscovery.discover(
+                    rawPrefixOrIp = prefixOrIp,
+                    onProgress = { done, total -> _lanProgress.value = done to total }
+                )
+                _lanDiscoveryResult.value = res
+                _toastMessage.emit(
+                    res.error ?: "اكتشف ${res.hosts.size} جهاز نشط في ${res.subnetPrefix}."
+                )
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                _toastMessage.emit("تم إيقاف اكتشاف الشبكة.")
+            } finally {
+                _isDiscoveringLan.value = false
+            }
+        }
+    }
+
+    fun cancelLanDiscovery() {
+        activeLanJob?.cancel()
+        activeLanJob = null
+        _isDiscoveringLan.value = false
+    }
+
+    fun saveDiscoveredHostAsAsset(host: DiscoveredHost) {
+        viewModelScope.launch {
+            repository.saveAsset(
+                AssetEntity(
+                    name = host.hostname.ifBlank { host.ip },
+                    targetIdentifier = host.ip,
+                    assetType = "HOST",
+                    vendor = "",
+                    product = "",
+                    version = "",
+                    cpeString = "",
+                    notes = buildString {
+                        append(host.deviceHint)
+                        if (host.openPorts.isNotEmpty()) append(" | Ports: ${host.openPorts.joinToString(",")}")
+                    }
+                )
+            )
+            _toastMessage.emit("تمت إضافة ${host.ip} إلى جرد الأصول.")
+        }
+    }
+
+    // --- Scheduled Background Audits (WorkManager) ---
+    fun schedulePeriodicAudit(target: String, intervalHours: Long) {
+        val clean = AuthorizedSecurityScanner.sanitizeHost(target)
+        if (!AuthorizedSecurityScanner.isValidHostOrIp(clean)) {
+            viewModelScope.launch { _toastMessage.emit("أدخل هدفاً صالحاً لجدولة التدقيق.") }
+            return
+        }
+        val cfg = AuditScheduler.schedule(getApplication(), clean, intervalHours)
+        _scheduleConfig.value = cfg
+        viewModelScope.launch {
+            _toastMessage.emit("تم تفعيل الجدولة الدورية لـ ${cfg.target}.")
+        }
+    }
+
+    fun cancelPeriodicAudit() {
+        _scheduleConfig.value = AuditScheduler.cancel(getApplication())
+        viewModelScope.launch { _toastMessage.emit("تم إلغاء الجدولة الدورية.") }
+    }
+
+    fun clearAuditHistory() {
+        AuditScheduler.clearHistory(getApplication())
+        _auditHistory.value = emptyList()
     }
 
     // --- Assets CRUD ---

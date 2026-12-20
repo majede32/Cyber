@@ -482,4 +482,96 @@ class CyberLabEngineTest {
         assertTrue(json.contains("\"scope\": \"Lab \\\"A\\\"\""))
         assertTrue(json.contains("Line 1\\n<img src=x onerror=alert(1)>"))
     }
+
+    @Test
+    fun scanner_ipv6SanitizationAndValidation_workAccurately() {
+        assertEquals("2001:db8::1", AuthorizedSecurityScanner.sanitizeHost("https://[2001:db8::1]:8443/status"))
+        assertEquals("::1", AuthorizedSecurityScanner.sanitizeHost("::1"))
+        assertTrue(AuthorizedSecurityScanner.isValidHostOrIp("2001:db8::1"))
+        assertTrue(AuthorizedSecurityScanner.isValidHostOrIp("::1"))
+        assertTrue(AuthorizedSecurityScanner.isValidHostOrIp("example.com"))
+        assertFalse(AuthorizedSecurityScanner.isValidHostOrIp("bad host!"))
+    }
+
+    @Test
+    fun evidenceEngine_extractIdentity_recognizesExpandedBanners() {
+        val caddy = UnifiedEvidenceEngine.extractIdentity("Caddy/2.7.6")
+        assertNotNull(caddy)
+        assertEquals("caddyserver", caddy!!.vendor)
+        assertEquals("2.7.6", caddy.version)
+
+        val litespeed = UnifiedEvidenceEngine.extractIdentity("LiteSpeed/6.2")
+        assertNotNull(litespeed)
+        assertEquals("litespeedtech", litespeed!!.vendor)
+        assertEquals("litespeed_web_server", litespeed.product)
+    }
+
+    @Test
+    fun localHostDiscovery_enforcesRfc1918PrivateRangesOnly() {
+        assertEquals("192.168.1", com.example.domain.network.LocalHostDiscovery.extractPrivatePrefix("192.168.1.42/24"))
+        assertEquals("10.0.5", com.example.domain.network.LocalHostDiscovery.extractPrivatePrefix("10.0.5"))
+        assertEquals("172.16.4", com.example.domain.network.LocalHostDiscovery.extractPrivatePrefix("172.16.4.9"))
+        assertEquals(null, com.example.domain.network.LocalHostDiscovery.extractPrivatePrefix("8.8.8.8"))
+        assertEquals(null, com.example.domain.network.LocalHostDiscovery.extractPrivatePrefix("172.32.0.1"))
+        assertEquals(null, com.example.domain.network.LocalHostDiscovery.extractPrivatePrefix("192.169.1.1"))
+        assertTrue(com.example.domain.network.LocalHostDiscovery.inferDeviceHint("192.168.1.1", listOf(80, 443), "").contains("راوتر"))
+    }
+
+    @Test
+    fun scanController_computeScanDiff_tracksAddedAndRemovedPortsAndHeaders() {
+        val prev = com.example.domain.scanner.ScanComparisonSnapshot(
+            target = "lab.local",
+            openTcpCount = 2,
+            openUdpCount = 1,
+            missingHeadersCount = 2,
+            completedAt = 1000L,
+            openTcpPorts = setOf(22, 80),
+            openUdpPorts = setOf(53),
+            missingHeaders = setOf("Strict-Transport-Security", "Content-Security-Policy")
+        )
+        val cur = com.example.domain.scanner.MultiStageScanState(
+            target = "lab.local",
+            portResult = PortScanResult(
+                host = "lab.local",
+                resolvedIp = "10.0.0.2",
+                scannedCount = 22,
+                openFindings = listOf(
+                    PortFinding(22, true, "SSH", 5),
+                    PortFinding(443, true, "HTTPS", 5)
+                ),
+                durationMs = 10
+            ),
+            webResult = WebFingerprintResult(
+                targetUrl = "https://lab.local",
+                finalUrl = "https://lab.local",
+                statusCode = 200,
+                latencyMs = 15,
+                securityHeaders = listOf(
+                    SecurityHeaderCheck("Strict-Transport-Security", true, "max-age=31536000"),
+                    SecurityHeaderCheck("Content-Security-Policy", false, ""),
+                    SecurityHeaderCheck("Referrer-Policy", false, "")
+                )
+            )
+        )
+        val diff = com.example.domain.scanner.computeScanDiff(prev, cur)
+        assertEquals(listOf(443), diff.addedTcpPorts)
+        assertEquals(listOf(80), diff.removedTcpPorts)
+        assertEquals(listOf("Strict-Transport-Security"), diff.newlyFixedHeaders)
+        assertEquals(listOf("Referrer-Policy"), diff.newlyMissingHeaders)
+    }
+
+    @Test
+    fun auditScheduler_historySerializationRoundtrip_escapesDelimiters() {
+        val records = listOf(
+            com.example.domain.scheduler.ScheduledAuditRecord(1000L, "lab.local", true, "TLS 1.3 | Headers: 1"),
+            com.example.domain.scheduler.ScheduledAuditRecord(2000L, "app.local", false, "Timeout\nretry")
+        )
+        val raw = com.example.domain.scheduler.AuditScheduler.serializeHistory(records)
+        val parsed = com.example.domain.scheduler.AuditScheduler.parseHistory(raw)
+        assertEquals(2, parsed.size)
+        assertEquals("lab.local", parsed[0].target)
+        assertTrue(parsed[0].ok)
+        assertFalse(parsed[1].ok)
+        assertFalse(parsed[0].summary.contains("\n"))
+    }
 }

@@ -115,6 +115,11 @@ private fun CyberLabApp(viewModel: CyberLabViewModel) {
     val isPortScanning by viewModel.isPortScanning.collectAsStateWithLifecycle()
     val webFingerprintResult by viewModel.webFingerprintResult.collectAsStateWithLifecycle()
     val isWebFingerprinting by viewModel.isWebFingerprinting.collectAsStateWithLifecycle()
+    val lanDiscoveryResult by viewModel.lanDiscoveryResult.collectAsStateWithLifecycle()
+    val isDiscoveringLan by viewModel.isDiscoveringLan.collectAsStateWithLifecycle()
+    val lanProgress by viewModel.lanProgress.collectAsStateWithLifecycle()
+    val scheduleConfig by viewModel.scheduleConfig.collectAsStateWithLifecycle()
+    val auditHistory by viewModel.auditHistory.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -234,10 +239,22 @@ private fun CyberLabApp(viewModel: CyberLabViewModel) {
                         CyberTab.SCANNER -> ScannerScreen(
                             assets = assets,
                             scanState = scanState,
+                            suggestedLocalIp = networkSnapshot.localIpv4.firstOrNull().orEmpty(),
+                            lanResult = lanDiscoveryResult,
+                            isDiscoveringLan = isDiscoveringLan,
+                            lanProgress = lanProgress,
+                            scheduleConfig = scheduleConfig,
+                            auditHistory = auditHistory,
                             onRunScan = { target, config -> viewModel.runMultiStageScan(target, config) },
                             onCancelScan = { viewModel.cancelMultiStageScan() },
                             onIngestAllEvidence = { assetId -> viewModel.ingestAllScanEvidence(assetId) },
-                            onSavePortFinding = { host, pf -> viewModel.savePortFindingAsEvidence(host, pf) }
+                            onSavePortFinding = { host, pf -> viewModel.savePortFindingAsEvidence(host, pf) },
+                            onStartLanDiscovery = { prefix -> viewModel.startLanDiscovery(prefix) },
+                            onCancelLanDiscovery = { viewModel.cancelLanDiscovery() },
+                            onSaveHostAsAsset = { host -> viewModel.saveDiscoveredHostAsAsset(host) },
+                            onScheduleAudit = { target, hours -> viewModel.schedulePeriodicAudit(target, hours) },
+                            onCancelAudit = { viewModel.cancelPeriodicAudit() },
+                            onClearAuditHistory = { viewModel.clearAuditHistory() }
                         )
 
                         CyberTab.RISK -> RiskScreen(

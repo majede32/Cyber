@@ -61,11 +61,16 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.local.AssetEntity
+import com.example.domain.network.DiscoveredHost
+import com.example.domain.network.LanDiscoveryResult
 import com.example.domain.network.PortFinding
 import com.example.domain.scanner.MultiStageScanState
 import com.example.domain.scanner.ScanProfile
 import com.example.domain.scanner.ScanStageConfig
 import com.example.domain.scanner.ScanStageStatus
+import com.example.domain.scanner.computeScanDiff
+import com.example.domain.scheduler.AuditScheduleConfig
+import com.example.domain.scheduler.ScheduledAuditRecord
 import com.example.ui.components.CyberCard
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
@@ -89,10 +94,22 @@ import com.example.ui.theme.TextSecondary
 fun ScannerScreen(
     assets: List<AssetEntity>,
     scanState: MultiStageScanState,
+    suggestedLocalIp: String,
+    lanResult: LanDiscoveryResult?,
+    isDiscoveringLan: Boolean,
+    lanProgress: Pair<Int, Int>,
+    scheduleConfig: AuditScheduleConfig,
+    auditHistory: List<ScheduledAuditRecord>,
     onRunScan: (target: String, config: ScanStageConfig) -> Unit,
     onCancelScan: () -> Unit,
     onIngestAllEvidence: (assetId: Long?) -> Unit,
     onSavePortFinding: (host: String, finding: PortFinding) -> Unit,
+    onStartLanDiscovery: (prefix: String) -> Unit,
+    onCancelLanDiscovery: () -> Unit,
+    onSaveHostAsAsset: (DiscoveredHost) -> Unit,
+    onScheduleAudit: (target: String, intervalHours: Long) -> Unit,
+    onCancelAudit: () -> Unit,
+    onClearAuditHistory: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var targetInput by remember { mutableStateOf(scanState.target) }
@@ -346,21 +363,35 @@ fun ScannerScreen(
 
             scanState.previousSnapshot?.takeIf { !scanState.isRunning && scanState.completedAt != null }?.let { prev ->
                 item {
-                    val tcpDiff = (scanState.portResult?.openFindings?.size ?: 0) - prev.openTcpCount
-                    val udpDiff = (scanState.udpResult?.findings?.count { it.reachable } ?: 0) - prev.openUdpCount
-                    val hdrDiff = (scanState.webResult?.securityHeaders?.count { !it.present } ?: 0) - prev.missingHeadersCount
+                    val diff = computeScanDiff(prev, scanState)
                     CyberCard(borderColor = TealSecondary.copy(alpha = 0.4f)) {
-                        SectionHeader("مقارنة الفحص الحالي بالسابق", Icons.Outlined.Radar, prev.target)
+                        SectionHeader("مقارنة عميقة مع الفحص السابق", Icons.Outlined.Radar, diff.target)
                         Spacer(modifier = Modifier.height(8.dp))
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            StatusPill("TCP ${signedDelta(tcpDiff)}", CyanPulse, CyanContainer, showDot = false, modifier = Modifier.weight(1f))
-                            StatusPill("UDP ${signedDelta(udpDiff)}", TealSecondary, TealContainer, showDot = false, modifier = Modifier.weight(1f))
-                            StatusPill("رؤوس ناقصة ${signedDelta(hdrDiff)}", if (hdrDiff > 0) AmberSoft else EmeraldSoft, if (hdrDiff > 0) AmberContainer else EmeraldContainer, showDot = false, modifier = Modifier.weight(1f))
+                            StatusPill("TCP ${signedDelta(diff.tcpDelta)}", CyanPulse, CyanContainer, showDot = false, modifier = Modifier.weight(1f))
+                            StatusPill("UDP ${signedDelta(diff.udpDelta)}", TealSecondary, TealContainer, showDot = false, modifier = Modifier.weight(1f))
+                            StatusPill("رؤوس ناقصة ${signedDelta(diff.missingHeadersDelta)}", if (diff.missingHeadersDelta > 0) AmberSoft else EmeraldSoft, if (diff.missingHeadersDelta > 0) AmberContainer else EmeraldContainer, showDot = false, modifier = Modifier.weight(1f))
+                        }
+                        if (diff.addedTcpPorts.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text("منافذ TCP جديدة: ${diff.addedTcpPorts.joinToString(", ")}", style = MaterialTheme.typography.bodySmall, color = AmberSoft)
+                        }
+                        if (diff.removedTcpPorts.isNotEmpty()) {
+                            Text("منافذ TCP أُغلقت: ${diff.removedTcpPorts.joinToString(", ")}", style = MaterialTheme.typography.bodySmall, color = EmeraldSoft)
+                        }
+                        if (diff.newlyFixedHeaders.isNotEmpty()) {
+                            Text("رؤوس أمان أُضيفت: ${diff.newlyFixedHeaders.joinToString(", ")}", style = MaterialTheme.typography.bodySmall, color = EmeraldSoft)
+                        }
+                        if (diff.newlyMissingHeaders.isNotEmpty()) {
+                            Text("رؤوس أمان اختفت: ${diff.newlyMissingHeaders.joinToString(", ")}", style = MaterialTheme.typography.bodySmall, color = CrimsonSoft)
                         }
                     }
                 }
             }
 
+            item {
+                NetworkMapperCard(scanState = scanState, lanResult = lanResult)
+            }
             if (scanState.stageLogs.isNotEmpty()) {
                 item { StageLogCard(scanState.stageLogs) }
             }
@@ -369,6 +400,31 @@ fun ScannerScreen(
             scanState.webResult?.let { item { WebResultCard(it) } }
             scanState.tlsResult?.let { item { TlsResultCard(it) } }
             scanState.dnsResult?.let { item { DnsResultCard(it) } }
+
+            item {
+                LanDiscoveryCard(
+                    suggestedLocalIp = suggestedLocalIp,
+                    isAuthorized = isAuthorized,
+                    isDiscovering = isDiscoveringLan,
+                    progress = lanProgress,
+                    result = lanResult,
+                    onStartDiscovery = onStartLanDiscovery,
+                    onCancelDiscovery = onCancelLanDiscovery,
+                    onSelectTarget = { ip -> targetInput = ip },
+                    onSaveHostAsAsset = onSaveHostAsAsset
+                )
+            }
+            item {
+                ScheduledAuditCard(
+                    currentTarget = targetInput,
+                    isAuthorized = isAuthorized,
+                    config = scheduleConfig,
+                    history = auditHistory,
+                    onSchedule = onScheduleAudit,
+                    onCancel = onCancelAudit,
+                    onClearHistory = onClearAuditHistory
+                )
+            }
         }
     }
 }

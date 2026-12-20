@@ -27,9 +27,16 @@ object ToolHealthChecker {
             EngineHealthStatus(
                 id = "tcp_scanner",
                 name = "TCP Port & Banner Scanner",
-                version = "Kotlin Native 1.2",
+                version = "Kotlin Native 1.3",
                 available = isNetworkConnected,
-                detail = if (isNetworkConnected) "جاهز عبر Java Socket" else "يتطلب اتصال شبكة"
+                detail = if (isNetworkConnected) "IPv4 + IPv6 عبر Java Socket واستخراج الهوية" else "يتطلب اتصال شبكة"
+            ),
+            EngineHealthStatus(
+                id = "host_discovery",
+                name = "LAN Host Discovery & Mapper",
+                version = "Kotlin Native 1.0",
+                available = isNetworkConnected,
+                detail = "اكتشاف شبكات RFC1918 الخاصة (/24) وخريطة العلاقات"
             ),
             EngineHealthStatus(
                 id = "udp_scanner",
@@ -65,6 +72,13 @@ object ToolHealthChecker {
                 version = "Kotlin Native 2.0",
                 available = true,
                 detail = "يعمل محلياً دون اتصال (ربط الأدلة + الثقة + تقليل النتائج الخاطئة)"
+            ),
+            EngineHealthStatus(
+                id = "audit_scheduler",
+                name = "Scheduled Background Audits",
+                version = "WorkManager 1.0",
+                available = true,
+                detail = "تدقيق دوري خفيف (TLS + Headers + DNS) وسجل محلي"
             )
         )
     }

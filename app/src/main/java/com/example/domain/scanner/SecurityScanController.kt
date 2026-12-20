@@ -68,8 +68,43 @@ data class ScanComparisonSnapshot(
     val openTcpCount: Int,
     val openUdpCount: Int,
     val missingHeadersCount: Int,
-    val completedAt: Long
+    val completedAt: Long,
+    val openTcpPorts: Set<Int> = emptySet(),
+    val openUdpPorts: Set<Int> = emptySet(),
+    val missingHeaders: Set<String> = emptySet(),
+    val detectedTechNames: Set<String> = emptySet()
 )
+
+data class ScanDiffResult(
+    val target: String,
+    val tcpDelta: Int,
+    val udpDelta: Int,
+    val missingHeadersDelta: Int,
+    val addedTcpPorts: List<Int>,
+    val removedTcpPorts: List<Int>,
+    val addedUdpPorts: List<Int>,
+    val removedUdpPorts: List<Int>,
+    val newlyMissingHeaders: List<String>,
+    val newlyFixedHeaders: List<String>
+)
+
+fun computeScanDiff(prev: ScanComparisonSnapshot, cur: MultiStageScanState): ScanDiffResult {
+    val curTcp = cur.portResult?.openFindings?.map { it.port }?.toSet().orEmpty()
+    val curUdp = cur.udpResult?.findings?.filter { it.reachable }?.map { it.port }?.toSet().orEmpty()
+    val curMissing = cur.webResult?.securityHeaders?.filter { !it.present }?.map { it.name }?.toSet().orEmpty()
+    return ScanDiffResult(
+        target = prev.target,
+        tcpDelta = curTcp.size - prev.openTcpCount,
+        udpDelta = curUdp.size - prev.openUdpCount,
+        missingHeadersDelta = curMissing.size - prev.missingHeadersCount,
+        addedTcpPorts = (curTcp - prev.openTcpPorts).sorted(),
+        removedTcpPorts = (prev.openTcpPorts - curTcp).sorted(),
+        addedUdpPorts = (curUdp - prev.openUdpPorts).sorted(),
+        removedUdpPorts = (prev.openUdpPorts - curUdp).sorted(),
+        newlyMissingHeaders = (curMissing - prev.missingHeaders).sorted(),
+        newlyFixedHeaders = (prev.missingHeaders - curMissing).sorted()
+    )
+}
 
 data class MultiStageScanState(
     val target: String = "",
@@ -135,12 +170,20 @@ class SecurityScanController {
 
         val prev = _state.value
         val previousSnapshot = if (prev.completedAt != null && prev.target.equals(host, ignoreCase = true)) {
+            val prevTcp = prev.portResult?.openFindings?.map { it.port }?.toSet().orEmpty()
+            val prevUdp = prev.udpResult?.findings?.filter { it.reachable }?.map { it.port }?.toSet().orEmpty()
+            val prevMissing = prev.webResult?.securityHeaders?.filter { !it.present }?.map { it.name }?.toSet().orEmpty()
+            val prevTech = prev.webResult?.detectedTech?.map { it.name }?.toSet().orEmpty()
             ScanComparisonSnapshot(
                 target = prev.target,
-                openTcpCount = prev.portResult?.openFindings?.size ?: 0,
-                openUdpCount = prev.udpResult?.findings?.count { it.reachable } ?: 0,
-                missingHeadersCount = prev.webResult?.securityHeaders?.count { !it.present } ?: 0,
-                completedAt = prev.completedAt
+                openTcpCount = prevTcp.size,
+                openUdpCount = prevUdp.size,
+                missingHeadersCount = prevMissing.size,
+                completedAt = prev.completedAt,
+                openTcpPorts = prevTcp,
+                openUdpPorts = prevUdp,
+                missingHeaders = prevMissing,
+                detectedTechNames = prevTech
             )
         } else {
             prev.previousSnapshot

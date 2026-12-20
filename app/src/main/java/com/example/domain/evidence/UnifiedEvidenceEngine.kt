@@ -62,7 +62,27 @@ object UnifiedEvidenceEngine {
         "jquery" to "jquery",
         "bootstrap" to "getbootstrap",
         "django" to "djangoproject",
-        "spring" to "vmware"
+        "spring" to "vmware",
+        "caddy" to "caddyserver",
+        "litespeed" to "litespeedtech",
+        "envoy" to "envoyproxy",
+        "varnish" to "varnish-cache",
+        "haproxy" to "haproxy",
+        "express" to "expressjs",
+        "gunicorn" to "gunicorn",
+        "uvicorn" to "encode",
+        "jetty" to "eclipse",
+        "dropbear" to "dropbear_ssh",
+        "postfix" to "postfix",
+        "dovecot" to "dovecot",
+        "vsftpd" to "vsftpd",
+        "proftpd" to "proftpd",
+        "rabbitmq" to "vmware",
+        "grafana" to "grafana",
+        "minio" to "minio",
+        "elasticsearch" to "elastic",
+        "memcached" to "memcached",
+        "mosquitto" to "eclipse"
     )
 
     private val canonicalProductAliases = mapOf(
@@ -70,7 +90,10 @@ object UnifiedEvidenceEngine {
         "apache_http_server" to "http_server",
         "postgres" to "postgresql",
         "node" to "node.js",
-        "iis" to "internet_information_services"
+        "iis" to "internet_information_services",
+        "litespeed" to "litespeed_web_server",
+        "varnish" to "varnish_cache",
+        "dropbear" to "dropbear_ssh"
     )
 
     fun normalizeToken(value: String): String {

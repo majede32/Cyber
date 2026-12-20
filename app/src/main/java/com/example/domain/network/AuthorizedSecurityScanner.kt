@@ -132,12 +132,21 @@ object AuthorizedSecurityScanner {
         993 to "IMAPS",
         995 to "POP3S",
         1433 to "MSSQL",
+        1883 to "MQTT",
         3306 to "MySQL",
         3389 to "RDP",
         5432 to "PostgreSQL",
+        5672 to "AMQP/RabbitMQ",
+        5900 to "VNC",
         6379 to "Redis",
+        6443 to "Kubernetes-API",
+        8000 to "HTTP-Dev",
         8080 to "HTTP-Alt",
         8443 to "HTTPS-Alt",
+        8883 to "MQTTS",
+        9000 to "MinIO/App",
+        9200 to "Elasticsearch",
+        11211 to "Memcached",
         27017 to "MongoDB"
     )
 
@@ -177,15 +186,31 @@ object AuthorizedSecurityScanner {
         return if (ports.isEmpty()) COMMON_PORTS else ports.toList()
     }
 
-    fun sanitizeHost(rawHost: String): String =
-        rawHost.trim()
+    fun sanitizeHost(rawHost: String): String {
+        val stripped = rawHost.trim()
             .removePrefix("https://")
             .removePrefix("http://")
             .substringBefore('/')
             .substringBefore('?')
             .substringBefore('#')
-            .substringBefore(':')
             .trim()
+        return when {
+            stripped.startsWith("[") && stripped.contains("]") -> {
+                stripped.substringAfter('[').substringBefore(']').trim()
+            }
+            stripped.count { it == ':' } == 1 -> {
+                stripped.substringBefore(':').trim()
+            }
+            else -> stripped
+        }
+    }
+
+    internal fun isValidHostOrIp(host: String): Boolean {
+        if (host.isEmpty()) return false
+        if (Regex("""^[a-zA-Z0-9.\-]+$""").matches(host)) return true
+        // Support literal IPv6 addresses (e.g., ::1 or 2001:db8::1)
+        return host.contains(':') && Regex("""^[0-9a-fA-F:.]+$""").matches(host)
+    }
 
     suspend fun scanPorts(
         rawHost: String,
@@ -195,14 +220,14 @@ object AuthorizedSecurityScanner {
     ): PortScanResult = withContext(Dispatchers.IO) {
         val startAll = System.currentTimeMillis()
         val host = sanitizeHost(rawHost)
-        if (host.isEmpty() || !Regex("""^[a-zA-Z0-9.\-]+$""").matches(host)) {
+        if (!isValidHostOrIp(host)) {
             return@withContext PortScanResult(
                 host = rawHost.trim(),
                 resolvedIp = "",
                 scannedCount = 0,
                 openFindings = emptyList(),
                 durationMs = 0L,
-                error = "أدخل اسم مضيف أو عنوان IP صالحاً."
+                error = "أدخل اسم مضيف أو عنوان IPv4/IPv6 صالحاً."
             )
         }
 
@@ -284,7 +309,8 @@ object AuthorizedSecurityScanner {
             val out = socket.getOutputStream()
             val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
             if (port in setOf(80, 8000, 8008, 8080, 8888)) {
-                out.write("HEAD / HTTP/1.1\r\nHost: $host\r\nUser-Agent: CYBER-LAB-Check/1.0\r\nConnection: close\r\n\r\n".toByteArray())
+                val hostHeader = if (host.contains(':')) "[$host]" else host
+                out.write("HEAD / HTTP/1.1\r\nHost: $hostHeader\r\nUser-Agent: CYBER-LAB-Check/1.0\r\nConnection: close\r\n\r\n".toByteArray())
                 out.flush()
                 val lines = mutableListOf<String>()
                 var count = 0

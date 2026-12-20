@@ -345,10 +345,12 @@ fun DashboardScreen(
                         engineStatuses.forEach { eng ->
                             val icon = when (eng.id) {
                                 "tcp_scanner" -> Icons.Outlined.Lan
+                                "host_discovery" -> Icons.Outlined.Radar
                                 "udp_scanner" -> Icons.Outlined.Hub
                                 "web_security" -> Icons.Outlined.Public
                                 "tls_analyzer" -> Icons.Outlined.Lock
                                 "dns_analyzer" -> Icons.Outlined.Dns
+                                "audit_scheduler" -> Icons.Outlined.Assessment
                                 else -> Icons.Outlined.Security
                             }
                             val targetTab = if (eng.id == "risk_engine") CyberTab.RISK else CyberTab.SCANNER
