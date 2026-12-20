@@ -137,6 +137,14 @@ fun RiskScreen(
                         StatusPill("عالية: ${riskReport.highCount}", AmberSoft, AmberContainer, showDot = false, modifier = Modifier.weight(1f))
                         StatusPill("متوسطة: ${riskReport.mediumCount}", CyanPulse, CyanContainer, showDot = false, modifier = Modifier.weight(1f))
                     }
+                    if (riskReport.scoreBreakdown.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "تفسير الدرجة (من 100): ${riskReport.scoreBreakdown.joinToString(" · ")}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary
+                        )
+                    }
                 }
             }
 

@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.local.AssetEntity
 import com.example.domain.network.PortFinding
 import com.example.domain.scanner.MultiStageScanState
+import com.example.domain.scanner.ScanProfile
 import com.example.domain.scanner.ScanStageConfig
 import com.example.domain.scanner.ScanStageStatus
 import com.example.ui.components.CyberCard
@@ -96,12 +97,15 @@ fun ScannerScreen(
     var isAuthorized by remember { mutableStateOf(false) }
 
     var runPorts by remember { mutableStateOf(true) }
+    var runUdp by remember { mutableStateOf(true) }
     var runWeb by remember { mutableStateOf(true) }
     var runTls by remember { mutableStateOf(true) }
     var runDns by remember { mutableStateOf(true) }
+    var activeProfile by remember { mutableStateOf<ScanProfile?>(ScanProfile.FULL) }
 
-    val anyStageSelected = runPorts || runWeb || runTls || runDns
+    val anyStageSelected = runPorts || runUdp || runWeb || runTls || runDns
     val hasResults = scanState.portResult != null ||
+        scanState.udpResult != null ||
         scanState.webResult != null ||
         scanState.tlsResult != null ||
         scanState.dnsResult != null
@@ -126,7 +130,7 @@ fun ScannerScreen(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "محركات Kotlin محلية مستقلة: منافذ TCP وكشف الخدمات والإصدارات، فحوص الويب ورؤوس الأمان وطرق OPTIONS، تحليل TLS/SSL، وتحليل DNS.",
+                        text = "محركات Kotlin محلية مستقلة: منافذ TCP وUDP (53/123/3478)، فحوص الويب وOPTIONS و20 مسار HEAD، تحليل TLS/SSL، وتحليل DNS. يستمر الفحص عند التنقل بين التبويبات.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = TextSecondary
                     )
@@ -187,6 +191,40 @@ fun ScannerScreen(
                     )
 
                     Spacer(modifier = Modifier.height(10.dp))
+                    Text("ملفات الفحص الجاهزة (Scan Profiles):", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ScanProfile.entries.forEach { profile ->
+                            FilterChip(
+                                selected = activeProfile == profile,
+                                onClick = {
+                                    activeProfile = profile
+                                    runPorts = profile.config.runPorts
+                                    runUdp = profile.config.runUdp
+                                    runWeb = profile.config.runWeb
+                                    runTls = profile.config.runTls
+                                    runDns = profile.config.runDns
+                                    if (profile.config.customPorts.isNotBlank()) {
+                                        customPorts = profile.config.customPorts
+                                    } else if (profile == ScanProfile.FULL || profile == ScanProfile.NETWORK_PORTS) {
+                                        customPorts = ""
+                                    }
+                                },
+                                label = { Text(profile.labelAr, style = MaterialTheme.typography.labelMedium) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = EmeraldContainer,
+                                    selectedLabelColor = EmeraldSoft
+                                )
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -195,8 +233,17 @@ fun ScannerScreen(
                     ) {
                         FilterChip(
                             selected = runPorts,
-                            onClick = { runPorts = !runPorts },
-                            label = { Text("منافذ TCP", style = MaterialTheme.typography.labelMedium) },
+                            onClick = { runPorts = !runPorts; activeProfile = null },
+                            label = { Text("TCP", style = MaterialTheme.typography.labelMedium) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = CyanContainer,
+                                selectedLabelColor = CyanPulse
+                            )
+                        )
+                        FilterChip(
+                            selected = runUdp,
+                            onClick = { runUdp = !runUdp; activeProfile = null },
+                            label = { Text("UDP (53/123/3478)", style = MaterialTheme.typography.labelMedium) },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = CyanContainer,
                                 selectedLabelColor = CyanPulse
@@ -204,7 +251,7 @@ fun ScannerScreen(
                         )
                         FilterChip(
                             selected = runWeb,
-                            onClick = { runWeb = !runWeb },
+                            onClick = { runWeb = !runWeb; activeProfile = null },
                             label = { Text("بصمة الويب", style = MaterialTheme.typography.labelMedium) },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = TealContainer,
@@ -213,7 +260,7 @@ fun ScannerScreen(
                         )
                         FilterChip(
                             selected = runTls,
-                            onClick = { runTls = !runTls },
+                            onClick = { runTls = !runTls; activeProfile = null },
                             label = { Text("TLS/SSL", style = MaterialTheme.typography.labelMedium) },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = EmeraldContainer,
@@ -222,7 +269,7 @@ fun ScannerScreen(
                         )
                         FilterChip(
                             selected = runDns,
-                            onClick = { runDns = !runDns },
+                            onClick = { runDns = !runDns; activeProfile = null },
                             label = { Text("DNS/SPF", style = MaterialTheme.typography.labelMedium) },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = AmberContainer,
@@ -265,6 +312,7 @@ fun ScannerScreen(
                                 targetInput,
                                 ScanStageConfig(
                                     runPorts = runPorts,
+                                    runUdp = runUdp,
                                     runWeb = runWeb,
                                     runTls = runTls,
                                     runDns = runDns,
@@ -333,11 +381,87 @@ fun ScannerScreen(
                         Spacer(modifier = Modifier.height(8.dp))
                         StageStatusRow("1. منافذ TCP وكشف الخدمات", Icons.Outlined.Lan, scanState.portsStage)
                         Spacer(modifier = Modifier.height(6.dp))
-                        StageStatusRow("2. بصمة الويب والرؤوس والملفات القياسية", Icons.Outlined.Public, scanState.webStage)
+                        StageStatusRow("2. فحص UDP (DNS/53 · NTP/123 · STUN/3478)", Icons.Outlined.Hub, scanState.udpStage)
                         Spacer(modifier = Modifier.height(6.dp))
-                        StageStatusRow("3. تحليل شهادة وإعدادات TLS/SSL", Icons.Outlined.Lock, scanState.tlsStage)
+                        StageStatusRow("3. الويب وOPTIONS و20 مسار HEAD", Icons.Outlined.Public, scanState.webStage)
                         Spacer(modifier = Modifier.height(6.dp))
-                        StageStatusRow("4. تحليل DNS وSPF وDMARC وDNSSEC", Icons.Outlined.Dns, scanState.dnsStage)
+                        StageStatusRow("4. تحليل شهادة وإعدادات TLS/SSL", Icons.Outlined.Lock, scanState.tlsStage)
+                        Spacer(modifier = Modifier.height(6.dp))
+                        StageStatusRow("5. تحليل DNS وSPF وDMARC وDNSSEC", Icons.Outlined.Dns, scanState.dnsStage)
+                    }
+                }
+            }
+
+            // Live Scan Comparison (when target re-scanned in session)
+            scanState.previousSnapshot?.takeIf { !scanState.isRunning && scanState.completedAt != null }?.let { prev ->
+                item {
+                    val tcpNow = scanState.portResult?.openFindings?.size ?: 0
+                    val udpNow = scanState.udpResult?.findings?.count { it.reachable } ?: 0
+                    val hdrNow = scanState.webResult?.securityHeaders?.count { !it.present } ?: 0
+                    val tcpDiff = tcpNow - prev.openTcpCount
+                    val udpDiff = udpNow - prev.openUdpCount
+                    val hdrDiff = hdrNow - prev.missingHeadersCount
+                    CyberCard(borderColor = TealSecondary.copy(alpha = 0.4f)) {
+                        SectionHeader(
+                            title = "مقارنة الفحص الحالي بالسابق",
+                            icon = Icons.Outlined.Radar,
+                            subtitle = prev.target
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            StatusPill("TCP ${signedDelta(tcpDiff)}", CyanPulse, CyanContainer, showDot = false, modifier = Modifier.weight(1f))
+                            StatusPill("UDP ${signedDelta(udpDiff)}", TealSecondary, TealContainer, showDot = false, modifier = Modifier.weight(1f))
+                            StatusPill("رؤوس ناقصة ${signedDelta(hdrDiff)}", if (hdrDiff > 0) AmberSoft else EmeraldSoft, if (hdrDiff > 0) AmberContainer else EmeraldContainer, showDot = false, modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+
+            // Stage 2: UDP Multi-Port Results
+            scanState.udpResult?.let { udp ->
+                item {
+                    CyberCard(borderColor = if (udp.error != null) CrimsonSoft.copy(alpha = 0.4f) else HairlineBorder) {
+                        SectionHeader(
+                            title = "نتائج فحص UDP المتعدد المنافذ",
+                            icon = Icons.Outlined.Hub,
+                            subtitle = if (udp.error != null) udp.error else "${udp.findings.count { it.reachable }}/${udp.findings.size} يستجيب · ${udp.resolvedIp} · ${udp.durationMs}ms"
+                        )
+                        if (udp.error == null) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                udp.findings.forEach { uf ->
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = AbyssSurface,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(modifier = Modifier.padding(10.dp)) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                LtrTechText("UDP/${uf.port} · ${uf.protocolName}", color = if (uf.reachable) EmeraldSoft else TextSecondary)
+                                                StatusPill(
+                                                    label = if (uf.reachable) "يستجيب (${uf.latencyMs}ms)" else "لا استجابة",
+                                                    color = if (uf.reachable) EmeraldSoft else SlateNoMatch,
+                                                    containerColor = if (uf.reachable) EmeraldContainer else SlateContainer,
+                                                    showDot = false
+                                                )
+                                            }
+                                            if (uf.reachable && uf.responseSummary.isNotBlank()) {
+                                                LtrTechText(uf.responseSummary, color = CyanPulse)
+                                            } else if (!uf.error.isNullOrBlank()) {
+                                                Text(uf.error, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -647,3 +771,5 @@ private fun StageStatusRow(label: String, icon: ImageVector, status: ScanStageSt
         Text(statusText, style = MaterialTheme.typography.labelSmall, color = color, fontWeight = FontWeight.Bold)
     }
 }
+
+private fun signedDelta(value: Int): String = if (value > 0) "+$value" else value.toString()

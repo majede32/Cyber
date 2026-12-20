@@ -337,8 +337,8 @@ fun DashboardScreen(
                     Spacer(modifier = Modifier.height(12.dp))
 
                     EngineStatusRow(
-                        name = "فحص المنافذ وكشف الخدمات",
-                        detail = "Kotlin TCP Sockets + قراءة Banner سلبية",
+                        name = "فحص المنافذ والخدمات (TCP / UDP)",
+                        detail = "TCP 22 منفذ + Banner · UDP 53/123/3478 (DNS/NTP/STUN)",
                         status = if (networkSnapshot.isConnected) "جاهز" else "غير متصل",
                         isActive = networkSnapshot.isConnected,
                         icon = Icons.Outlined.Lan,
@@ -346,8 +346,8 @@ fun DashboardScreen(
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     EngineStatusRow(
-                        name = "بصمة الويب وفحص الرؤوس",
-                        detail = "CMS · Security Headers · Cookies · الملفات القياسية",
+                        name = "بصمة الويب وتدقيق HTTP",
+                        detail = "CMS · Headers · Cookies · OPTIONS · 20 مسار HEAD",
                         status = "جاهز",
                         isActive = true,
                         icon = Icons.Outlined.Public,

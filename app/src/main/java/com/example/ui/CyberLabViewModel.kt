@@ -86,6 +86,7 @@ class CyberLabViewModel(application: Application) : AndroidViewModel(application
             webResult = scan.webResult,
             tlsResult = scan.tlsResult,
             dnsResult = scan.dnsResult,
+            udpResult = scan.udpResult,
             evidenceItems = evidence,
             correlationSummary = summary
         )

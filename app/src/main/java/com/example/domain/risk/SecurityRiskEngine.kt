@@ -32,7 +32,8 @@ data class RiskPostureReport(
     val criticalCount: Int,
     val highCount: Int,
     val mediumCount: Int,
-    val lowCount: Int
+    val lowCount: Int,
+    val scoreBreakdown: List<String> = emptyList()
 )
 
 /**
@@ -58,10 +59,12 @@ object SecurityRiskEngine {
         webResult: WebFingerprintResult? = null,
         tlsResult: TlsAnalysisResult? = null,
         dnsResult: DnsAnalysisResult? = null,
+        udpResult: com.example.domain.network.UdpMultiScanResult? = null,
         evidenceItems: List<EvidenceEntity> = emptyList(),
         correlationSummary: UnifiedAnalysisSummary? = null
     ): RiskPostureReport {
         val findings = mutableListOf<RiskFinding>()
+        val tlsSucceededOn443 = tlsResult != null && tlsResult.error == null && tlsResult.port == 443
 
         // 1) Exposed high-risk / unencrypted ports
         portScan?.takeIf { it.error == null }?.openFindings?.forEach { pf ->
@@ -93,7 +96,7 @@ object SecurityRiskEngine {
                     )
                 )
             }
-            if (pf.port == 80 && portScan.openFindings.none { it.port == 443 }) {
+            if (pf.port == 80 && portScan.openFindings.none { it.port == 443 } && !tlsSucceededOn443) {
                 findings.add(
                     RiskFinding(
                         id = "http_only",
@@ -410,6 +413,59 @@ object SecurityRiskEngine {
             )
         }
 
+        // 4c) UDP Multi-Port Findings
+        udpResult?.takeIf { it.error == null }?.findings?.filter { it.reachable }?.forEach { uf ->
+            if (uf.port == 123 || uf.port == 3478) {
+                findings.add(
+                    RiskFinding(
+                        id = "udp_open_${uf.port}",
+                        title = "خدمة UDP/${uf.port} (${uf.protocolName}) تستجيب على الهدف",
+                        severity = RiskSeverity.INFO,
+                        confidence = 90,
+                        source = "UDP Multi-Port Scanner",
+                        evidenceDetail = "${udpResult.host}:${uf.port} · ${uf.responseSummary} (${uf.latencyMs}ms)",
+                        remediation = "تأكد أن هذه الخدمة مطلوبة ومقيّدة بالشبكات المصرّح بها لتقليل سطح التعرض."
+                    )
+                )
+            }
+        }
+
+        // 4d) Cross-Signal Finding Correlation
+        val missingHsts = webResult?.takeIf { it.error == null }
+            ?.securityHeaders?.any { it.name.equals("Strict-Transport-Security", true) && !it.present } == true
+        val tlsHasIssue = tlsResult?.takeIf { it.error == null }
+            ?.let { it.isExpired || it.isWeakProtocol || it.isWeakCipher || it.isSelfSigned || it.hostnameMatches == false } == true
+        if (missingHsts && tlsHasIssue) {
+            findings.add(
+                RiskFinding(
+                    id = "corr_transport_security",
+                    title = "ربط مؤشرات: ضعف مزدوج في أمن النقل (TLS + غياب HSTS)",
+                    severity = RiskSeverity.HIGH,
+                    confidence = 94,
+                    source = "Correlation Engine",
+                    evidenceDetail = "مشكلات TLS مرصودة بالتزامن مع غياب ترويسة Strict-Transport-Security",
+                    remediation = "أصلح إعدادات TLS/الشهادة أولاً ثم فعّل ترويسة HSTS لحماية جميع الاتصالات."
+                )
+            )
+        }
+        val port80Ver = portScan?.openFindings?.firstOrNull { it.port == 80 || it.port == 8080 }?.extractedVersion.orEmpty()
+        val webServerVer = webResult?.takeIf { it.error == null }?.serverHeader
+            ?.let { com.example.domain.evidence.UnifiedEvidenceEngine.extractIdentity(it)?.version }
+            .orEmpty()
+        if (port80Ver.isNotBlank() && webServerVer.isNotBlank() && port80Ver != webServerVer) {
+            findings.add(
+                RiskFinding(
+                    id = "corr_banner_mismatch",
+                    title = "ربط مؤشرات: اختلاف إصدار خادم الويب بين TCP وHTTP",
+                    severity = RiskSeverity.LOW,
+                    confidence = 82,
+                    source = "Correlation Engine",
+                    evidenceDetail = "TCP Banner=$port80Ver مقابل HTTP Server=$webServerVer",
+                    remediation = "تحقق من وجود موازن حمل أو بروكسي عكسي أو تباين بين العقد الخلفية."
+                )
+            )
+        }
+
         // 5) Evidence Correlation Conflicts
         correlationSummary?.correlations?.forEach { corr ->
             if (corr.conflicts.isNotEmpty()) {
@@ -470,6 +526,15 @@ object SecurityRiskEngine {
         val high = sorted.count { it.severity == RiskSeverity.HIGH }
         val med = sorted.count { it.severity == RiskSeverity.MEDIUM }
         val low = sorted.count { it.severity == RiskSeverity.LOW }
+        val info = sorted.count { it.severity == RiskSeverity.INFO }
+
+        val breakdown = buildList {
+            if (crit > 0) add("$crit حرجة (-${crit * RiskSeverity.CRITICAL.weight})")
+            if (high > 0) add("$high عالية (-${high * RiskSeverity.HIGH.weight})")
+            if (med > 0) add("$med متوسطة (-${med * RiskSeverity.MEDIUM.weight})")
+            if (low > 0) add("$low منخفضة (-${low * RiskSeverity.LOW.weight})")
+            if (info > 0) add("$info معلوماتية (-${info * RiskSeverity.INFO.weight})")
+        }
 
         val levelLabel = when {
             crit > 0 || postureScore < 40 -> "مخاطر مرتفعة"
@@ -486,7 +551,8 @@ object SecurityRiskEngine {
             criticalCount = crit,
             highCount = high,
             mediumCount = med,
-            lowCount = low
+            lowCount = low,
+            scoreBreakdown = breakdown
         )
     }
 }

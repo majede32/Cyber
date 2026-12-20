@@ -107,6 +107,61 @@ class CyberLabEngineTest {
     }
 
     @Test
+    fun udpPortScanner_ntpAndStunBuildersAndParsers_workAccurately() {
+        val ntpReq = com.example.domain.network.UdpPortScanner.buildNtpClientRequest()
+        assertEquals(48, ntpReq.size)
+        assertEquals(0x23.toByte(), ntpReq[0])
+
+        val ntpResp = ByteArray(48)
+        ntpResp[0] = 0x24.toByte() // VN=4, Mode=4 (server)
+        ntpResp[1] = 2.toByte()    // Stratum=2
+        val ntpSummary = com.example.domain.network.UdpPortScanner.parseNtpResponse(ntpResp, ntpResp.size)
+        assertNotNull(ntpSummary)
+        assertTrue(ntpSummary!!.contains("NTPv4") && ntpSummary.contains("Stratum=2"))
+
+        val txId = byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12)
+        val stunReq = com.example.domain.network.UdpPortScanner.buildStunBindingRequest(txId)
+        assertEquals(20, stunReq.size)
+        val stunResp = stunReq.copyOf()
+        stunResp[0] = 0x01; stunResp[1] = 0x01 // Binding Success
+        val stunSummary = com.example.domain.network.UdpPortScanner.parseStunResponse(stunResp, stunResp.size, txId)
+        assertNotNull(stunSummary)
+        assertTrue(stunSummary!!.contains("Success"))
+    }
+
+    @Test
+    fun riskEngine_suppressesHttpOnlyWhenTls443SucceedsAndCorrelatesWeakTransport() {
+        val ports = PortScanResult(
+            host = "example.com",
+            resolvedIp = "93.184.216.34",
+            scannedCount = 1,
+            openFindings = listOf(PortFinding(port = 80, isOpen = true, serviceName = "HTTP", latencyMs = 10, extractedVersion = "1.24.0")),
+            durationMs = 20
+        )
+        val web = WebFingerprintResult(
+            targetUrl = "https://example.com",
+            finalUrl = "https://example.com",
+            statusCode = 200,
+            latencyMs = 25,
+            serverHeader = "nginx/1.26.0",
+            securityHeaders = listOf(SecurityHeaderCheck("Strict-Transport-Security", false, ""))
+        )
+        val tls = TlsAnalysisResult(
+            host = "example.com",
+            port = 443,
+            protocol = "TLSv1.1",
+            cipherSuite = "TLS_AES_256_GCM_SHA384",
+            validUntil = "2027-01-01",
+            isWeakProtocol = true
+        )
+        val report = SecurityRiskEngine.evaluate(portScan = ports, webResult = web, tlsResult = tls)
+        assertFalse(report.findings.any { it.id == "http_only" })
+        assertTrue(report.findings.any { it.id == "corr_transport_security" })
+        assertTrue(report.findings.any { it.id == "corr_banner_mismatch" })
+        assertTrue(report.scoreBreakdown.isNotEmpty())
+    }
+
+    @Test
     fun tlsAnalyzer_matchesCertHostname_handlesExactAndWildcard() {
         assertTrue(TlsAnalyzer.matchesCertHostname("api.example.com", listOf("*.example.com")))
         assertFalse(TlsAnalyzer.matchesCertHostname("a.b.example.com", listOf("*.example.com")))
