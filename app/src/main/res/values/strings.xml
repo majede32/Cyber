@@ -15,7 +15,7 @@
     <string name="cd_back">رجوع</string>
     <string name="cd_search">بحث</string>
     <string name="cd_copy">نسخ</string>
-    <string name="offline_badge">مستقل · دون NVD</string>
+    <string name="offline_badge">محلي · محركات Kotlin</string>
     <string name="empty_assets_title">لا توجد أصول مسجّلة</string>
     <string name="empty_assets_body">أضف الأصول المصرّح بتحليلها (موقع، خادم، جهاز، خدمة) لربطها بنتائج الفحص والأدلة.</string>
     <string name="empty_evidence_title">لا توجد أدلة تقنية</string>

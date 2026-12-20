@@ -45,21 +45,6 @@ interface EvidenceDao {
 }
 
 @Dao
-interface CveEvaluationDao {
-    @Query("SELECT * FROM cve_evaluations ORDER BY evaluatedAt DESC")
-    fun observeAll(): Flow<List<CveEvaluationEntity>>
-
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insert(evaluation: CveEvaluationEntity): Long
-
-    @Query("DELETE FROM cve_evaluations WHERE id = :id")
-    suspend fun deleteById(id: Long)
-
-    @Query("DELETE FROM cve_evaluations")
-    suspend fun clearAll()
-}
-
-@Dao
 interface SecurityReportDao {
     @Query("SELECT * FROM security_reports ORDER BY createdAt DESC")
     fun observeAll(): Flow<List<SecurityReportEntity>>

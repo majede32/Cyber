@@ -49,7 +49,6 @@ class CyberLabViewModel(application: Application) : AndroidViewModel(application
     private val repository = CyberLabRepository(
         assetDao = database.assetDao(),
         evidenceDao = database.evidenceDao(),
-        cveEvaluationDao = database.cveEvaluationDao(),
         securityReportDao = database.securityReportDao()
     )
     private val scanController = SecurityScanController()

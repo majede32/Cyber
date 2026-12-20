@@ -152,13 +152,13 @@ object UnifiedEvidenceEngine {
             val links = mutableListOf<String>()
 
             val baseVendor = normalizeToken(asset.vendor)
-            val baseProduct = CpeParser.normalizeToken(asset.product)
+            val baseProduct = normalizeToken(asset.product)
             val baseVersion = asset.version.trim()
 
             val observedVendors = linked.mapNotNull { it.extractedVendor.takeIf(String::isNotBlank) }
-                .map { CpeParser.normalizeToken(it) }.distinct()
+                .map { normalizeToken(it) }.distinct()
             val observedProducts = linked.mapNotNull { it.extractedProduct.takeIf(String::isNotBlank) }
-                .map { CpeParser.normalizeToken(it) }.distinct()
+                .map { normalizeToken(it) }.distinct()
             val observedVersions = linked.mapNotNull { it.extractedVersion.takeIf(String::isNotBlank) }
                 .map { it.trim() }.distinct()
 

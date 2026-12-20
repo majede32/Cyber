@@ -34,10 +34,8 @@ data class ReportDiffSummary(
 object ReportBuilder {
 
     /**
-     * Generates an NVD-free security posture report from multi-stage scan findings,
+     * Generates a local security posture report from multi-stage scan findings,
      * risk assessment, assets, and correlated evidence.
-     * Note: reuses existing Room columns (matchCount=critical, noMatchCount=high, insufficientCount=medium)
-     * to keep local database compatibility without destructive migrations.
      */
     fun buildReport(
         title: String,
@@ -68,7 +66,7 @@ object ReportBuilder {
             appendLine("# ${title.trim().ifBlank { "تقرير CYBER LAB الأمني - $nowStr" }}")
             appendLine()
             appendLine("- **التاريخ:** $nowStr")
-            appendLine("- **المحرك:** CYBER LAB (Kotlin Native — بدون NVD أو خوادم خارجية)")
+            appendLine("- **المحرك:** CYBER LAB (Kotlin Native — فحص محلي مستقل)")
             appendLine("- **مؤشر الوضع الأمني:** ${riskReport.score}/100 (${riskReport.riskLevelLabelAr})")
             if (scanState.target.isNotBlank()) {
                 appendLine("- **آخر هدف مفحوص:** `${scanState.target}`")
@@ -86,7 +84,7 @@ object ReportBuilder {
                 appendLine("_لا توجد ملاحظات مخاطر مسجلة._")
             } else {
                 riskReport.findings.forEach { f ->
-                    appendLine("### [${f.severity.labelAr}] ${f.title}")
+                    appendLine("### [${f.severity.labelAr} · ثقة ${f.confidence}%] ${f.title}")
                     appendLine("- **المصدر:** ${f.source}")
                     appendLine("- **الدليل:** `${f.evidenceDetail}`")
                     appendLine("- **التوصية:** ${f.remediation}")
@@ -140,10 +138,10 @@ object ReportBuilder {
             executiveSummary = executiveSummary,
             assetCount = assets.size,
             evidenceCount = evidence.size,
-            matchCount = riskReport.criticalCount,
-            noMatchCount = riskReport.highCount,
-            insufficientCount = riskReport.mediumCount,
-            nvdSourceLabel = sourceLabel,
+            criticalCount = riskReport.criticalCount,
+            highCount = riskReport.highCount,
+            mediumCount = riskReport.mediumCount,
+            sourceLabel = sourceLabel,
             markdownBody = markdown
         )
     }
@@ -154,9 +152,9 @@ object ReportBuilder {
             olderTitle = older.title,
             assetDelta = newer.assetCount - older.assetCount,
             evidenceDelta = newer.evidenceCount - older.evidenceCount,
-            criticalDelta = newer.matchCount - older.matchCount,
-            highDelta = newer.noMatchCount - older.noMatchCount,
-            mediumDelta = newer.insufficientCount - older.insufficientCount
+            criticalDelta = newer.criticalCount - older.criticalCount,
+            highDelta = newer.highCount - older.highCount,
+            mediumDelta = newer.mediumCount - older.mediumCount
         )
 
     fun toJson(report: SecurityReportEntity): String {
@@ -166,14 +164,14 @@ object ReportBuilder {
             appendLine("  \"title\": \"${escapeJson(report.title)}\",")
             appendLine("  \"scope\": \"${escapeJson(report.scopeSummary)}\",")
             appendLine("  \"createdAt\": ${report.createdAt},")
-            appendLine("  \"source\": \"${escapeJson(report.nvdSourceLabel)}\",")
+            appendLine("  \"source\": \"${escapeJson(report.sourceLabel)}\",")
             appendLine("  \"executiveSummary\": \"${escapeJson(report.executiveSummary)}\",")
             appendLine("  \"metrics\": {")
             appendLine("    \"assets\": ${report.assetCount},")
             appendLine("    \"evidence\": ${report.evidenceCount},")
-            appendLine("    \"critical\": ${report.matchCount},")
-            appendLine("    \"high\": ${report.noMatchCount},")
-            appendLine("    \"medium\": ${report.insufficientCount}")
+            appendLine("    \"critical\": ${report.criticalCount},")
+            appendLine("    \"high\": ${report.highCount},")
+            appendLine("    \"medium\": ${report.mediumCount}")
             appendLine("  },")
             appendLine("  \"markdownBody\": \"${escapeJson(report.markdownBody)}\"")
             append("}")
@@ -186,7 +184,7 @@ object ReportBuilder {
         val safeTitle = escapeHtml(report.title)
         val safeScope = escapeHtml(report.scopeSummary)
         val safeSummary = escapeHtml(report.executiveSummary)
-        val safeSource = escapeHtml(report.nvdSourceLabel)
+        val safeSource = escapeHtml(report.sourceLabel)
         val safeMarkdown = escapeHtml(report.markdownBody).replace("\n", "<br/>")
 
         return """
@@ -219,9 +217,9 @@ object ReportBuilder {
                 <div class="cards">
                   <div class="card"><div class="num">${report.assetCount}</div><div>الأصول</div></div>
                   <div class="card"><div class="num">${report.evidenceCount}</div><div>الأدلة</div></div>
-                  <div class="card"><div class="num crit">${report.matchCount}</div><div>حرجة</div></div>
-                  <div class="card"><div class="num high">${report.noMatchCount}</div><div>عالية</div></div>
-                  <div class="card"><div class="num med">${report.insufficientCount}</div><div>متوسطة</div></div>
+                  <div class="card"><div class="num crit">${report.criticalCount}</div><div>حرجة</div></div>
+                  <div class="card"><div class="num high">${report.highCount}</div><div>عالية</div></div>
+                  <div class="card"><div class="num med">${report.mediumCount}</div><div>متوسطة</div></div>
                 </div>
                 <div class="body-box">$safeMarkdown</div>
               </div>
@@ -262,7 +260,7 @@ object ReportBuilder {
                 val fullText = buildString {
                     appendLine(report.title)
                     appendLine("—".repeat(32))
-                    appendLine("Source: ${report.nvdSourceLabel}")
+                    appendLine("Source: ${report.sourceLabel}")
                     if (report.scopeSummary.isNotBlank()) appendLine("Scope: ${report.scopeSummary}")
                     appendLine("Summary: ${report.executiveSummary}")
                     appendLine()

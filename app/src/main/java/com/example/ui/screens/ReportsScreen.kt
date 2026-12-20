@@ -233,7 +233,7 @@ fun ReportsScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(report.title, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
                                 Text(
-                                    text = "${dateFormat.format(Date(report.createdAt))} · ${report.nvdSourceLabel}",
+                                    text = "${dateFormat.format(Date(report.createdAt))} · ${report.sourceLabel}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = TextSecondary
                                 )
@@ -257,9 +257,9 @@ fun ReportsScreen(
                         Text(report.executiveSummary, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                         Spacer(modifier = Modifier.height(10.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            StatusPill("${report.matchCount} حرجة", CrimsonSoft, CrimsonContainer, showDot = false)
-                            StatusPill("${report.noMatchCount} عالية", AmberSoft, AmberContainer, showDot = false)
-                            StatusPill("${report.insufficientCount} متوسطة", CyanPulse, CyanContainer, showDot = false)
+                            StatusPill("${report.criticalCount} حرجة", CrimsonSoft, CrimsonContainer, showDot = false)
+                            StatusPill("${report.highCount} عالية", AmberSoft, AmberContainer, showDot = false)
+                            StatusPill("${report.mediumCount} متوسطة", CyanPulse, CyanContainer, showDot = false)
                         }
                     }
                 }
@@ -326,7 +326,7 @@ fun ReportsScreen(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    StatusPill(report.nvdSourceLabel, CyanPulse, CyanContainer, showDot = false)
+                    StatusPill(report.sourceLabel, CyanPulse, CyanContainer, showDot = false)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)

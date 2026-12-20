@@ -332,7 +332,7 @@ fun DashboardScreen(
                     SectionHeader(
                         title = "المحركات الأمنية النشطة",
                         icon = Icons.Outlined.Memory,
-                        subtitle = "بنية معيارية دون اعتماد على قاعدة NVD (14GB)"
+                        subtitle = "بنية معيارية محلية بـ Kotlin Native"
                     )
                     Spacer(modifier = Modifier.height(12.dp))
 

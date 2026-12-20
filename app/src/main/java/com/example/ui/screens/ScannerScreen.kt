@@ -126,7 +126,7 @@ fun ScannerScreen(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "محركات Kotlin محلية مستقلة: منافذ TCP وكشف الخدمات، بصمة الويب والملفات القياسية، TLS/SSL، وتحليل DNS (دون NVD أو ثنائيات Termux).",
+                        text = "محركات Kotlin محلية مستقلة: منافذ TCP وكشف الخدمات والإصدارات، فحوص الويب ورؤوس الأمان وطرق OPTIONS، تحليل TLS/SSL، وتحليل DNS.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = TextSecondary
                     )
@@ -375,7 +375,7 @@ fun ScannerScreen(
                                                     }
                                                     if (pf.extractedProduct.isNotBlank()) {
                                                         Text(
-                                                            text = "هوية: ${pf.extractedVendor.ifBlank { "?" }}:${pf.extractedProduct}:${pf.extractedVersion.ifBlank { "?" }}",
+                                                            text = "هوية: ${pf.extractedVendor.ifBlank { "?" }}:${pf.extractedProduct}:${pf.extractedVersion.ifBlank { "?" }} (ثقة ${pf.detectionConfidence}%)",
                                                             style = MaterialTheme.typography.labelSmall,
                                                             color = EmeraldSoft
                                                         )
@@ -421,11 +421,37 @@ fun ScannerScreen(
                             Spacer(modifier = Modifier.height(8.dp))
                             Text("رؤوس الأمان:", style = MaterialTheme.typography.labelMedium, color = TextPrimary)
                             web.securityHeaders.forEach { h ->
+                                val note = when {
+                                    !h.present -> "✗ ${h.name}"
+                                    h.weakReason.isNotBlank() -> "⚠ ${h.name} — ${h.weakReason}"
+                                    else -> "✓ ${h.name}"
+                                }
+                                val hdrColor = when {
+                                    !h.present -> AmberSoft
+                                    h.weakReason.isNotBlank() -> AmberSoft
+                                    else -> EmeraldSoft
+                                }
                                 Text(
-                                    text = "${if (h.present) "✓" else "✗"} ${h.name}",
+                                    text = note,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = if (h.present) EmeraldSoft else AmberSoft
+                                    color = hdrColor
                                 )
+                            }
+                            web.methodsAudit?.let { audit ->
+                                if (audit.statusCode > 0 || audit.allowedMethods.isNotEmpty() || audit.corsAllowedMethods.isNotEmpty()) {
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Text("تدقيق طرق HTTP (OPTIONS):", style = MaterialTheme.typography.labelMedium, color = TextPrimary)
+                                    LtrTechText(
+                                        text = "HTTP ${audit.statusCode} · Allow: ${audit.allowedMethods.joinToString(", ").ifBlank { "—" }}",
+                                        color = if (audit.dangerousMethods.isNotEmpty()) AmberSoft else TextSecondary
+                                    )
+                                    if (audit.corsAllowedMethods.isNotEmpty()) {
+                                        LtrTechText(
+                                            text = "CORS Methods: ${audit.corsAllowedMethods.joinToString(", ")}",
+                                            color = if (audit.dangerousMethods.isNotEmpty()) AmberSoft else TextSecondary
+                                        )
+                                    }
+                                }
                             }
                             if (web.cookieWarnings.isNotEmpty()) {
                                 Spacer(modifier = Modifier.height(6.dp))
@@ -435,8 +461,13 @@ fun ScannerScreen(
                                 }
                             }
                             if (web.wellKnownChecks.isNotEmpty()) {
+                                val accessibleCount = web.wellKnownChecks.count { it.accessible }
                                 Spacer(modifier = Modifier.height(8.dp))
-                                Text("الملفات القياسية العامة (دون تخمين قوائم):", style = MaterialTheme.typography.labelMedium, color = TextPrimary)
+                                Text(
+                                    text = "استكشاف المسارات القياسية (HTTP HEAD — ${accessibleCount}/${web.wellKnownChecks.size} متاح):",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = TextPrimary
+                                )
                                 web.wellKnownChecks.forEach { wk ->
                                     Text(
                                         text = "${if (wk.accessible) "✓" else "—"} ${wk.path} (HTTP ${wk.statusCode}) — ${wk.note}",
@@ -469,7 +500,26 @@ fun ScannerScreen(
                             Spacer(modifier = Modifier.height(8.dp))
                             LtrTechText("Cipher: ${tls.cipherSuite}", color = CyanPulse)
                             LtrTechText("Validity: ${tls.validFrom} → ${tls.validUntil}", color = TextPrimary)
+                            Row(
+                                modifier = Modifier.padding(top = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                StatusPill(
+                                    label = when (tls.hostnameMatches) {
+                                        true -> "SAN/CN مطابق"
+                                        false -> "عدم تطابق الاسم"
+                                        null -> "SAN غير معروف"
+                                    },
+                                    color = if (tls.hostnameMatches == false) CrimsonSoft else EmeraldSoft,
+                                    containerColor = if (tls.hostnameMatches == false) CrimsonContainer else EmeraldContainer,
+                                    showDot = false
+                                )
+                                if (tls.isSelfSigned) {
+                                    StatusPill("موقّعة ذاتياً", AmberSoft, AmberContainer, showDot = false)
+                                }
+                            }
                             if (tls.subjectAltNames.isNotEmpty()) {
+                                Spacer(modifier = Modifier.height(4.dp))
                                 Text("SANs: ${tls.subjectAltNames.take(5).joinToString(", ")}", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                             }
                             tls.warnings.forEach { w ->
@@ -522,6 +572,34 @@ fun ScannerScreen(
                                     containerColor = if (dns.dnssecValidated == true) EmeraldContainer else SlateContainer,
                                     showDot = false
                                 )
+                            }
+                            dns.udpProbe?.let { udp ->
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = AbyssSurface,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(10.dp)) {
+                                        Text(
+                                            text = "فحص UDP/DNS (المنفذ 53):",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (udp.reachable) EmeraldSoft else TextSecondary
+                                        )
+                                        if (udp.reachable) {
+                                            LtrTechText(
+                                                text = "RCODE: ${udp.rcodeLabel} (${udp.rcode}) · Answers: ${udp.answerCount} · ${udp.latencyMs}ms${if (udp.truncated) " · TC" else ""}",
+                                                color = CyanPulse
+                                            )
+                                        } else {
+                                            Text(
+                                                text = udp.error ?: "لا توجد استجابة على UDP/53",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = TextSecondary
+                                            )
+                                        }
+                                    }
+                                }
                             }
                             dns.warnings.forEach { w ->
                                 Spacer(modifier = Modifier.height(4.dp))

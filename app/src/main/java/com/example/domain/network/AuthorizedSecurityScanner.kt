@@ -30,7 +30,8 @@ data class PortFinding(
     val banner: String = "",
     val extractedVendor: String = "",
     val extractedProduct: String = "",
-    val extractedVersion: String = ""
+    val extractedVersion: String = "",
+    val detectionConfidence: Int = 0
 )
 
 data class PortScanResult(
@@ -45,7 +46,8 @@ data class PortScanResult(
 data class SecurityHeaderCheck(
     val name: String,
     val present: Boolean,
-    val value: String
+    val value: String,
+    val weakReason: String = ""
 )
 
 data class TechIndicator(
@@ -69,6 +71,13 @@ data class WellKnownPathCheck(
     val note: String
 )
 
+data class HttpMethodsAuditResult(
+    val statusCode: Int = 0,
+    val allowedMethods: List<String> = emptyList(),
+    val corsAllowedMethods: List<String> = emptyList(),
+    val dangerousMethods: List<String> = emptyList()
+)
+
 data class WebFingerprintResult(
     val targetUrl: String,
     val finalUrl: String,
@@ -80,6 +89,9 @@ data class WebFingerprintResult(
     val securityHeaders: List<SecurityHeaderCheck> = emptyList(),
     val detectedTech: List<TechIndicator> = emptyList(),
     val corsWildcard: Boolean = false,
+    val allowedHttpMethods: List<String> = emptyList(),
+    val dangerousHttpMethods: List<String> = emptyList(),
+    val methodsAudit: HttpMethodsAuditResult? = null,
     val cookieWarnings: List<String> = emptyList(),
     val wellKnownChecks: List<WellKnownPathCheck> = emptyList(),
     val tlsInfo: TlsCertificateInfo? = null,
@@ -236,6 +248,12 @@ object AuthorizedSecurityScanner {
                 socket.soTimeout = 700
                 val banner = grabPassiveOrHttpBanner(socket, host, port)
                 val extracted = if (banner.isNotBlank()) UnifiedEvidenceEngine.extractIdentity(banner) else null
+                val confidence = when {
+                    extracted != null && extracted.version.isNotBlank() && extracted.vendor.isNotBlank() -> 88
+                    extracted != null && extracted.version.isNotBlank() -> 74
+                    banner.isNotBlank() -> 62
+                    else -> 50
+                }
                 PortFinding(
                     port = port,
                     isOpen = true,
@@ -244,7 +262,8 @@ object AuthorizedSecurityScanner {
                     banner = banner,
                     extractedVendor = extracted?.vendor.orEmpty(),
                     extractedProduct = extracted?.product.orEmpty(),
-                    extractedVersion = extracted?.version.orEmpty()
+                    extractedVersion = extracted?.version.orEmpty(),
+                    detectionConfidence = confidence
                 )
             }
         } catch (_: Exception) {
@@ -261,17 +280,18 @@ object AuthorizedSecurityScanner {
         return runCatching {
             val out = socket.getOutputStream()
             val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
-            if (port in setOf(80, 8080)) {
-                out.write("HEAD / HTTP/1.0\r\nHost: $host\r\nUser-Agent: CYBER-LAB-Check/1.0\r\n\r\n".toByteArray())
+            if (port in setOf(80, 8000, 8008, 8080, 8888)) {
+                out.write("HEAD / HTTP/1.1\r\nHost: $host\r\nUser-Agent: CYBER-LAB-Check/1.0\r\nConnection: close\r\n\r\n".toByteArray())
                 out.flush()
                 val lines = mutableListOf<String>()
                 var count = 0
-                while (count < 8) {
+                while (count < 12) {
                     val line = reader.readLine() ?: break
                     if (line.isBlank()) break
                     if (line.startsWith("HTTP/", true) ||
                         line.startsWith("Server:", true) ||
-                        line.startsWith("X-Powered-By:", true)
+                        line.startsWith("X-Powered-By:", true) ||
+                        line.startsWith("Via:", true)
                     ) {
                         lines.add(line.take(120))
                     }
@@ -279,9 +299,9 @@ object AuthorizedSecurityScanner {
                 }
                 lines.joinToString(" | ")
             } else {
-                // Only passive banner read for SSH/FTP/SMTP/IMAP/POP3 etc.
+                // Strictly passive initial greeting read (SSH/FTP/SMTP/IMAP/POP3 etc.)
                 val line = reader.readLine().orEmpty().trim()
-                line.replace(Regex("[^\\x20-\\x7E]"), "").take(120)
+                line.replace(Regex("[^\\x20-\\x7E]"), "").take(140)
             }
         }.getOrDefault("")
     }
@@ -337,11 +357,7 @@ object AuthorizedSecurityScanner {
 
                 val securityChecks = SECURITY_HEADER_NAMES.map { hName ->
                     val valStr = conn.getHeaderField(hName).orEmpty().trim()
-                    SecurityHeaderCheck(
-                        name = hName,
-                        present = valStr.isNotEmpty(),
-                        value = valStr.take(120)
-                    )
+                    evaluateSecurityHeader(hName, valStr)
                 }
 
                 val tlsInfo = if (conn is HttpsURLConnection) {
@@ -385,6 +401,7 @@ object AuthorizedSecurityScanner {
                     "${u.protocol}://${u.host}$pSuffix"
                 }.getOrDefault(normalizedUrl.trimEnd('/'))
                 val wellKnown = checkStandardMetadataPaths(originBase)
+                val methodsAudit = checkAllowedHttpMethods(originBase)
 
                 WebFingerprintResult(
                     targetUrl = normalizedUrl,
@@ -397,6 +414,9 @@ object AuthorizedSecurityScanner {
                     securityHeaders = securityChecks,
                     detectedTech = tech,
                     corsWildcard = corsWildcard,
+                    allowedHttpMethods = methodsAudit.allowedMethods,
+                    dangerousHttpMethods = methodsAudit.dangerousMethods,
+                    methodsAudit = methodsAudit,
                     cookieWarnings = cookieWarnings,
                     wellKnownChecks = wellKnown,
                     tlsInfo = tlsInfo
@@ -434,25 +454,107 @@ object AuthorizedSecurityScanner {
         return warnings.take(5)
     }
 
-    /**
-     * Strictly defensive check of standard public metadata endpoints (no brute-force wordlists).
-     */
-    private fun checkStandardMetadataPaths(originBase: String): List<WellKnownPathCheck> {
-        val paths = listOf(
-            "/.well-known/security.txt" to "إفصاح أمني قياسي (RFC 9116)",
-            "/robots.txt" to "سياسة فهرسة محركات البحث",
-            "/sitemap.xml" to "خريطة الموقع العامة",
-            "/.well-known/change-password" to "مسار تغيير كلمة المرور القياسي"
+    internal fun evaluateSecurityHeader(name: String, rawValue: String): SecurityHeaderCheck {
+        val value = rawValue.trim()
+        if (value.isEmpty()) {
+            return SecurityHeaderCheck(name = name, present = false, value = "")
+        }
+        val low = value.lowercase()
+        val weakReason = when (name) {
+            "Strict-Transport-Security" -> {
+                val maxAge = Regex("""max-age\s*=\s*(\d+)""").find(low)?.groupValues?.get(1)?.toLongOrNull()
+                when {
+                    maxAge == null -> "ينقصه max-age صالح"
+                    maxAge < 15_768_000L -> "قيمة max-age أقل من 6 أشهر ($maxAge)"
+                    else -> ""
+                }
+            }
+            "X-Content-Type-Options" -> if (low != "nosniff") "القيمة الموصى بها هي nosniff" else ""
+            "X-Frame-Options" -> if (low != "deny" && low != "sameorigin") "قيمة غير قياسية ($value)" else ""
+            "Content-Security-Policy" -> if ("unsafe-inline" in low && "unsafe-eval" in low) "يحتوي unsafe-inline وunsafe-eval معاً" else ""
+            else -> ""
+        }
+        return SecurityHeaderCheck(
+            name = name,
+            present = true,
+            value = value.take(120),
+            weakReason = weakReason
         )
-        return paths.map { (path, note) ->
+    }
+
+    private fun parseMethodList(headerValue: String): List<String> =
+        headerValue.split(',')
+            .map { it.trim().uppercase(Locale.US) }
+            .filter { it.isNotEmpty() && Regex("^[A-Z]+$").matches(it) }
+            .distinct()
+
+    private fun checkAllowedHttpMethods(originBase: String): HttpMethodsAuditResult {
+        var c: HttpURLConnection? = null
+        return try {
+            c = (URL("$originBase/").openConnection() as HttpURLConnection).apply {
+                requestMethod = "OPTIONS"
+                instanceFollowRedirects = false
+                connectTimeout = 2500
+                readTimeout = 2500
+                setRequestProperty("User-Agent", "CYBER-LAB-MethodCheck/1.0")
+            }
+            val code = c.responseCode
+            val allowMethods = parseMethodList(c.getHeaderField("Allow").orEmpty())
+            val corsMethods = parseMethodList(c.getHeaderField("Access-Control-Allow-Methods").orEmpty())
+            val dangerous = (allowMethods + corsMethods)
+                .distinct()
+                .filter { it in setOf("TRACE", "TRACK", "PUT", "DELETE") }
+            HttpMethodsAuditResult(
+                statusCode = code,
+                allowedMethods = allowMethods,
+                corsAllowedMethods = corsMethods,
+                dangerousMethods = dangerous
+            )
+        } catch (_: Exception) {
+            HttpMethodsAuditResult()
+        } finally {
+            c?.disconnect()
+        }
+    }
+
+    /**
+     * Curated list of 20 standard public metadata, portal, API, and health endpoints
+     * checked safely via HTTP HEAD on explicitly authorized targets.
+     * Deliberately excludes credential/secret/backup files (no .env, .git, dumps, or wordlists).
+     */
+    val STANDARD_DISCOVERY_PATHS: List<Pair<String, String>> = listOf(
+        "/.well-known/security.txt" to "إفصاح أمني قياسي (RFC 9116)",
+        "/robots.txt" to "سياسة فهرسة محركات البحث",
+        "/sitemap.xml" to "خريطة الموقع العامة",
+        "/.well-known/change-password" to "مسار تغيير كلمة المرور القياسي",
+        "/humans.txt" to "بيانات فريق الموقع العامة",
+        "/crossdomain.xml" to "سياسة قديمة يُفضّل مراجعتها إن كانت متاحة",
+        "/manifest.json" to "ملف تعريف تطبيق الويب",
+        "/favicon.ico" to "أيقونة الموقع القياسية",
+        "/health" to "نقطة فحص جاهزية الخدمة",
+        "/status" to "صفحة أو نقطة حالة النظام",
+        "/metrics" to "مقاييس المراقبة (يُفضّل تقييدها داخلياً)",
+        "/api" to "مدخل واجهة البرمجة العامة",
+        "/api/health" to "نقطة فحص صحة API",
+        "/docs" to "صفحة توثيق الخدمة",
+        "/swagger.json" to "مخطط OpenAPI/Swagger",
+        "/openapi.json" to "مخطط OpenAPI العام",
+        "/login" to "بوابة تسجيل الدخول",
+        "/admin" to "لوحة الإدارة (تأكد من الحماية وMFA)",
+        "/dashboard" to "لوحة التحكم (تأكد من فرض المصادقة)",
+        "/uploads" to "مسار الملفات المرفوعة (تأكد من منع الفهرسة)"
+    )
+
+    private fun checkStandardMetadataPaths(originBase: String): List<WellKnownPathCheck> {
+        return STANDARD_DISCOVERY_PATHS.map { (path, note) ->
             var c: HttpURLConnection? = null
             try {
                 c = (URL("$originBase$path").openConnection() as HttpURLConnection).apply {
                     requestMethod = "HEAD"
                     instanceFollowRedirects = false
-                    connectTimeout = 2500
-                    readTimeout = 2500
-                    setRequestProperty("User-Agent", "CYBER-LAB-MetadataCheck/1.0")
+                    connectTimeout = 2000
+                    readTimeout = 2000
+                    setRequestProperty("User-Agent", "CYBER-LAB-EndpointCheck/1.0")
                 }
                 val code = c.responseCode
                 WellKnownPathCheck(path = path, statusCode = code, accessible = code in 200..299, note = note)
@@ -538,7 +640,7 @@ object AuthorizedSecurityScanner {
             extractedVendor = finding.extractedVendor,
             extractedProduct = finding.extractedProduct,
             extractedVersion = finding.extractedVersion,
-            confidence = if (finding.extractedVersion.isNotBlank()) 78 else 65,
+            confidence = finding.detectionConfidence.takeIf { it > 0 } ?: if (finding.extractedVersion.isNotBlank()) 82 else 65,
             notes = "رصد عبر فحص المنافذ المحلي المصرّح به (Kotlin Socket)"
         )
     }
@@ -613,6 +715,23 @@ object AuthorizedSecurityScanner {
                     extractedVersion = "",
                     confidence = 90,
                     notes = "Issuer: ${tls.issuer}"
+                )
+            )
+        }
+        if (result.dangerousHttpMethods.isNotEmpty()) {
+            items.add(
+                EvidenceEntity(
+                    assetId = null,
+                    assetLabel = host,
+                    category = "CONFIG",
+                    sourceEngine = "NATIVE_WEB_FP",
+                    indicatorKey = "Dangerous HTTP Methods",
+                    observedValue = result.dangerousHttpMethods.joinToString(", "),
+                    extractedVendor = "",
+                    extractedProduct = "",
+                    extractedVersion = "",
+                    confidence = 86,
+                    notes = "أعاد خيار OPTIONS طرق HTTP غير مرغوبة في ترويسة Allow"
                 )
             )
         }

@@ -23,7 +23,7 @@ data class EvidenceEntity(
     val assetId: Long?,
     val assetLabel: String,
     val category: String, // HEADER, BANNER, CERTIFICATE, CONFIG, VERSION, LOG
-    val sourceEngine: String, // MANUAL, IDENTITY_V52, UNIFIED_V402, NETWORK_DIAG
+    val sourceEngine: String, // MANUAL, NATIVE_TCP_PROBE, NATIVE_WEB_FP, NATIVE_TLS_ANALYZER, NATIVE_DNS_ANALYZER, NETWORK_DIAG
     val indicatorKey: String,
     val observedValue: String,
     val extractedVendor: String,
@@ -34,27 +34,6 @@ data class EvidenceEntity(
     val observedAt: Long = System.currentTimeMillis()
 )
 
-@Entity(tableName = "cve_evaluations")
-data class CveEvaluationEntity(
-    @PrimaryKey(autoGenerate = true) val id: Long = 0,
-    val cveId: String,
-    val assetId: Long?,
-    val assetName: String,
-    val targetVendor: String,
-    val targetProduct: String,
-    val targetVersion: String,
-    val targetCpe: String,
-    val ruleVendor: String,
-    val ruleProduct: String,
-    val versionRangeDesc: String,
-    val verdict: String, // MATCH, NO_MATCH, INSUFFICIENT_EVIDENCE
-    val confidenceScore: Int, // 0..100
-    val severity: String, // CRITICAL, HIGH, MEDIUM, LOW, UNKNOWN
-    val source: String, // NVD_SQLITE, MANUAL_RULE
-    val reasoningTrace: String,
-    val evaluatedAt: Long = System.currentTimeMillis()
-)
-
 @Entity(tableName = "security_reports")
 data class SecurityReportEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -63,10 +42,10 @@ data class SecurityReportEntity(
     val executiveSummary: String,
     val assetCount: Int,
     val evidenceCount: Int,
-    val matchCount: Int,
-    val noMatchCount: Int,
-    val insufficientCount: Int,
-    val nvdSourceLabel: String,
+    val criticalCount: Int,
+    val highCount: Int,
+    val mediumCount: Int,
+    val sourceLabel: String,
     val markdownBody: String,
     val createdAt: Long = System.currentTimeMillis()
 )

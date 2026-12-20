@@ -19,6 +19,7 @@ data class RiskFinding(
     val id: String,
     val title: String,
     val severity: RiskSeverity,
+    val confidence: Int, // 0..100 confidence in the underlying observation
     val source: String,
     val evidenceDetail: String,
     val remediation: String
@@ -36,7 +37,8 @@ data class RiskPostureReport(
 
 /**
  * Deterministic local Risk Engine — evaluates real findings from network, web, TLS, DNS,
- * and evidence correlation WITHOUT requiring NVD or external cloud AI.
+ * and evidence correlation, assigning an explicit confidence score, evidence detail,
+ * and remediation guidance to every finding.
  */
 object SecurityRiskEngine {
 
@@ -63,6 +65,7 @@ object SecurityRiskEngine {
 
         // 1) Exposed high-risk / unencrypted ports
         portScan?.takeIf { it.error == null }?.openFindings?.forEach { pf ->
+            val portConfidence = if (pf.banner.isNotBlank()) 94 else 86
             HIGH_RISK_EXPOSED_PORTS[pf.port]?.let { (title, fix) ->
                 val sev = if (pf.port in setOf(23, 6379, 27017)) RiskSeverity.CRITICAL else RiskSeverity.HIGH
                 findings.add(
@@ -70,6 +73,7 @@ object SecurityRiskEngine {
                         id = "port_${pf.port}",
                         title = title,
                         severity = sev,
+                        confidence = portConfidence,
                         source = "TCP Port Scanner",
                         evidenceDetail = "${portScan.host}:${pf.port} (${pf.serviceName})${if (pf.banner.isNotBlank()) " · ${pf.banner}" else ""}",
                         remediation = fix
@@ -82,8 +86,9 @@ object SecurityRiskEngine {
                         id = "port_21",
                         title = "بروتوكول FTP غير مشفّر مكشوف (TCP/21)",
                         severity = RiskSeverity.MEDIUM,
+                        confidence = portConfidence,
                         source = "TCP Port Scanner",
-                        evidenceDetail = "${portScan.host}:21",
+                        evidenceDetail = "${portScan.host}:21${if (pf.banner.isNotBlank()) " · ${pf.banner}" else ""}",
                         remediation = "استبدل FTP بـ SFTP أو FTPS لحماية بيانات الدخول."
                     )
                 )
@@ -94,6 +99,7 @@ object SecurityRiskEngine {
                         id = "http_only",
                         title = "الخدمة تستمع على HTTP (80) دون HTTPS (443)",
                         severity = RiskSeverity.MEDIUM,
+                        confidence = 90,
                         source = "TCP Port Scanner",
                         evidenceDetail = "${portScan.host}:80 open, 443 closed",
                         remediation = "فعّل HTTPS بشهادة صالحة وحوّل طلبات HTTP تلقائياً إلى HTTPS."
@@ -102,7 +108,7 @@ object SecurityRiskEngine {
             }
         }
 
-        // 2) Web Security Headers, Banner disclosure, Cookie flags & CORS
+        // 2) Web Security Headers (missing & weak values), HTTP methods, Disclosure, Cookies, CORS
         webResult?.takeIf { it.error == null }?.let { web ->
             val missingHeaders = web.securityHeaders.filter { !it.present }
             if (missingHeaders.isNotEmpty()) {
@@ -115,18 +121,50 @@ object SecurityRiskEngine {
                         id = "web_missing_headers",
                         title = "رؤوس أمان HTTP مفقودة (${missingHeaders.size}/${web.securityHeaders.size})",
                         severity = if (hasHstsOrCspMissing) RiskSeverity.MEDIUM else RiskSeverity.LOW,
+                        confidence = 94,
                         source = "Web Analyzer",
                         evidenceDetail = missingHeaders.joinToString(", ") { it.name },
                         remediation = "أضف رؤوس الحماية مثل HSTS وCSP وX-Frame-Options وX-Content-Type-Options على الخادم."
                     )
                 )
             }
+
+            web.securityHeaders.filter { it.present && it.weakReason.isNotBlank() }.forEach { weak ->
+                findings.add(
+                    RiskFinding(
+                        id = "web_weak_header_${weak.name}",
+                        title = "قيمة رأس الأمان ${weak.name} ضعيفة",
+                        severity = RiskSeverity.LOW,
+                        confidence = 90,
+                        source = "Web Analyzer",
+                        evidenceDetail = "${weak.name}: ${weak.value} (${weak.weakReason})",
+                        remediation = "عدّل إعداد رأس ${weak.name} وفق القيم القياسية الآمنة الموصى بها."
+                    )
+                )
+            }
+
+            if (web.dangerousHttpMethods.isNotEmpty()) {
+                val hasTrace = web.dangerousHttpMethods.any { it == "TRACE" || it == "TRACK" }
+                findings.add(
+                    RiskFinding(
+                        id = "web_dangerous_methods",
+                        title = "طرق HTTP غير مرغوبة مفعّلة في OPTIONS Allow",
+                        severity = if (hasTrace) RiskSeverity.MEDIUM else RiskSeverity.LOW,
+                        confidence = 86,
+                        source = "Web Analyzer",
+                        evidenceDetail = "Allow: ${web.dangerousHttpMethods.joinToString(", ")}",
+                        remediation = "عطّل الطرق غير الضرورية مثل TRACE وPUT وDELETE على مستوى خادم الويب."
+                    )
+                )
+            }
+
             if (web.serverHeader.contains(Regex("""\d+\.\d+""")) || web.poweredByHeader.isNotBlank()) {
                 findings.add(
                     RiskFinding(
                         id = "web_version_disclosure",
                         title = "كشف تفاصيل تقنية أو إصدار الخادم في الرؤوس",
                         severity = RiskSeverity.LOW,
+                        confidence = 88,
                         source = "Web Analyzer",
                         evidenceDetail = listOfNotNull(
                             web.serverHeader.takeIf { it.isNotBlank() }?.let { "Server: $it" },
@@ -142,6 +180,7 @@ object SecurityRiskEngine {
                         id = "web_cors_wildcard",
                         title = "سياسة CORS مفتوحة للجميع (*)",
                         severity = RiskSeverity.MEDIUM,
+                        confidence = 95,
                         source = "Web Analyzer",
                         evidenceDetail = "Access-Control-Allow-Origin: *",
                         remediation = "قيّد النطاقات المسموح لها في CORS بدلاً من السماح لجميع الأصول."
@@ -154,9 +193,39 @@ object SecurityRiskEngine {
                         id = "web_cookie_$idx",
                         title = "إعداد ملف ارتباط (Cookie) يحتاج تقوية",
                         severity = RiskSeverity.MEDIUM,
+                        confidence = 92,
                         source = "Web Analyzer",
                         evidenceDetail = warn,
                         remediation = "فعّل خصائص Secure وHttpOnly وSameSite على جميع ملفات ارتباط الجلسة."
+                    )
+                )
+            }
+            if (web.wellKnownChecks.any { it.path == "/crossdomain.xml" && it.accessible }) {
+                findings.add(
+                    RiskFinding(
+                        id = "web_crossdomain_xml",
+                        title = "وجود ملف crossdomain.xml متاح للعامة",
+                        severity = RiskSeverity.LOW,
+                        confidence = 84,
+                        source = "Web Analyzer",
+                        evidenceDetail = "/crossdomain.xml (HTTP 2xx)",
+                        remediation = "راجع سياسة الملف وأزله إن لم تعد هناك حاجة لتطبيقات قديمة تعتمد عليه."
+                    )
+                )
+            }
+            val reviewPaths = setOf("/admin", "/metrics", "/swagger.json", "/openapi.json", "/uploads")
+            val accessibleReview = web.wellKnownChecks.filter { it.accessible && it.path in reviewPaths }
+            if (accessibleReview.isNotEmpty()) {
+                val hasAdminOrMetrics = accessibleReview.any { it.path == "/admin" || it.path == "/metrics" }
+                findings.add(
+                    RiskFinding(
+                        id = "web_review_paths",
+                        title = "مسارات تطبيقية تتطلب مراجعة الصلاحيات (${accessibleReview.size})",
+                        severity = if (hasAdminOrMetrics) RiskSeverity.MEDIUM else RiskSeverity.LOW,
+                        confidence = 82,
+                        source = "Web Endpoint Check",
+                        evidenceDetail = accessibleReview.joinToString(", ") { "${it.path} (${it.statusCode})" },
+                        remediation = "تأكد من فرض المصادقة أو تقييد الوصول الداخلي للوحات الإدارة والمقاييس وملفات التوثيق ومسارات الرفع."
                     )
                 )
             }
@@ -170,6 +239,7 @@ object SecurityRiskEngine {
                         id = "tls_expired",
                         title = "شهادة TLS/SSL منتهية الصلاحية",
                         severity = RiskSeverity.CRITICAL,
+                        confidence = 98,
                         source = "TLS Analyzer",
                         evidenceDetail = "انتهت في ${tls.validUntil} (${tls.host})",
                         remediation = "جدّد شهادة TLS فوراً وفعّل التجديد التلقائي."
@@ -181,9 +251,36 @@ object SecurityRiskEngine {
                         id = "tls_expiring",
                         title = "شهادة TLS/SSL تقترب من الانتهاء",
                         severity = RiskSeverity.MEDIUM,
+                        confidence = 96,
                         source = "TLS Analyzer",
                         evidenceDetail = "متبقي ${tls.daysRemaining} يوماً (حتى ${tls.validUntil})",
                         remediation = "خطط لتجديد الشهادة قبل موعد انتهائها."
+                    )
+                )
+            }
+            if (tls.isSelfSigned) {
+                findings.add(
+                    RiskFinding(
+                        id = "tls_self_signed",
+                        title = "شهادة TLS/SSL موقّعة ذاتياً (Self-Signed)",
+                        severity = RiskSeverity.HIGH,
+                        confidence = 92,
+                        source = "TLS Analyzer",
+                        evidenceDetail = "Subject = Issuer (${tls.subject})",
+                        remediation = "استخدم شهادة صادرة من جهة موثوقة (CA) للبيئات الإنتاجية."
+                    )
+                )
+            }
+            if (tls.hostnameMatches == false) {
+                findings.add(
+                    RiskFinding(
+                        id = "tls_hostname_mismatch",
+                        title = "عدم تطابق اسم المضيف مع شهادة TLS",
+                        severity = RiskSeverity.HIGH,
+                        confidence = 94,
+                        source = "TLS Analyzer",
+                        evidenceDetail = "Host: ${tls.host} | SANs: ${tls.subjectAltNames.take(4).joinToString(", ")}",
+                        remediation = "أصدر شهادة تشمل النطاق الفعلي في حقل SAN."
                     )
                 )
             }
@@ -193,6 +290,7 @@ object SecurityRiskEngine {
                         id = "tls_weak_proto",
                         title = "بروتوكول TLS قديم غير آمن (${tls.protocol})",
                         severity = RiskSeverity.HIGH,
+                        confidence = 96,
                         source = "TLS Analyzer",
                         evidenceDetail = "Protocol: ${tls.protocol}",
                         remediation = "عطّل TLS 1.0 و1.1 واسمح بـ TLS 1.2 وTLS 1.3 فقط."
@@ -205,6 +303,7 @@ object SecurityRiskEngine {
                         id = "tls_weak_cipher",
                         title = "حزمة تشفير TLS ضعيفة",
                         severity = RiskSeverity.HIGH,
+                        confidence = 95,
                         source = "TLS Analyzer",
                         evidenceDetail = tls.cipherSuite,
                         remediation = "انتقل إلى حزم تشفير حديثة مثل AES-GCM أو ChaCha20-Poly1305."
@@ -223,9 +322,22 @@ object SecurityRiskEngine {
                             id = "dns_no_spf",
                             title = "سجل SPF مفقود للنطاق",
                             severity = RiskSeverity.MEDIUM,
+                            confidence = 90,
                             source = "DNS Analyzer",
                             evidenceDetail = dns.host,
                             remediation = "أضف سجل TXT يحدد خوادم البريد المصرّح بها (v=spf1 ...)."
+                        )
+                    )
+                } else if (dns.spfPolicyWarning.isNotBlank()) {
+                    findings.add(
+                        RiskFinding(
+                            id = "dns_weak_spf",
+                            title = "سياسة SPF ضعيفة أو متساهلة",
+                            severity = if ("+all" in dns.spfRecord.lowercase()) RiskSeverity.HIGH else RiskSeverity.LOW,
+                            confidence = 91,
+                            source = "DNS Analyzer",
+                            evidenceDetail = dns.spfRecord,
+                            remediation = "غيّر نهاية سجل SPF إلى ~all أو -all لمنع الإرسال غير المصرّح به."
                         )
                     )
                 }
@@ -235,9 +347,22 @@ object SecurityRiskEngine {
                             id = "dns_no_dmarc",
                             title = "سجل DMARC مفقود للنطاق",
                             severity = RiskSeverity.MEDIUM,
+                            confidence = 90,
                             source = "DNS Analyzer",
                             evidenceDetail = "_dmarc.${dns.host}",
                             remediation = "أضف سجل DMARC لمراقبة ومنع انتحال البريد الإلكتروني."
+                        )
+                    )
+                } else if (dns.dmarcPolicyWarning.isNotBlank()) {
+                    findings.add(
+                        RiskFinding(
+                            id = "dns_weak_dmarc",
+                            title = "سياسة DMARC في وضع المراقبة فقط (p=none)",
+                            severity = RiskSeverity.LOW,
+                            confidence = 90,
+                            source = "DNS Analyzer",
+                            evidenceDetail = dns.dmarcRecord,
+                            remediation = "بعد المراقبة الكافية، رقّ السياسة إلى p=quarantine أو p=reject."
                         )
                     )
                 }
@@ -247,6 +372,7 @@ object SecurityRiskEngine {
                             id = "dns_no_caa",
                             title = "سجل CAA غير مضبوط",
                             severity = RiskSeverity.LOW,
+                            confidence = 86,
                             source = "DNS Analyzer",
                             evidenceDetail = dns.host,
                             remediation = "حدد جهات إصدار الشهادات المسموح بها عبر سجل CAA."
@@ -259,6 +385,7 @@ object SecurityRiskEngine {
                             id = "dns_no_dnssec",
                             title = "DNSSEC غير مُفعّل للنطاق",
                             severity = RiskSeverity.LOW,
+                            confidence = 84,
                             source = "DNS Analyzer",
                             evidenceDetail = "AD flag = false (${dns.host})",
                             remediation = "فعّل DNSSEC لدى مزوّد النطاق لحماية سجلات DNS من التلاعب."
@@ -266,6 +393,21 @@ object SecurityRiskEngine {
                     )
                 }
             }
+        }
+
+        // 4b) UDP/DNS Port 53 probe issues
+        dnsResult?.udpProbe?.takeIf { it.reachable && it.rcode in setOf(2, 5) }?.let { udp ->
+            findings.add(
+                RiskFinding(
+                    id = "udp_dns_rcode_${udp.rcode}",
+                    title = "استجابة غير طبيعية من خادم DNS عبر UDP/53 (${udp.rcodeLabel})",
+                    severity = RiskSeverity.LOW,
+                    confidence = 88,
+                    source = "UDP/DNS Scanner",
+                    evidenceDetail = "${udp.serverHost}:53 -> RCODE=${udp.rcodeLabel} (${udp.rcode}), Answers=${udp.answerCount}, ${udp.latencyMs}ms",
+                    remediation = "راجع إعدادات خادم DNS وقوائم السماح وسياسة الاستعلامات على المنفذ UDP/53."
+                )
+            )
         }
 
         // 5) Evidence Correlation Conflicts
@@ -276,6 +418,7 @@ object SecurityRiskEngine {
                         id = "conflict_${corr.asset.id}",
                         title = "تعارض هوية أو إصدار في الأصل «${corr.asset.name}»",
                         severity = RiskSeverity.MEDIUM,
+                        confidence = 78,
                         source = "Unified Evidence Engine",
                         evidenceDetail = corr.conflicts.joinToString(" | "),
                         remediation = "راجع الأدلة التقنية المرتبطة بهذا الأصل وحدّث بيانات الجرد المعتمدة."
@@ -284,7 +427,7 @@ object SecurityRiskEngine {
             }
         }
 
-        // Also surface saved evidence for missing headers / expired TLS if no live scan in memory
+        // Surface saved evidence for missing headers / expired TLS if no live scan in memory
         if (webResult == null) {
             evidenceItems.filter { it.indicatorKey.equals("Missing Security Headers", true) }.take(2).forEach { ev ->
                 findings.add(
@@ -292,6 +435,7 @@ object SecurityRiskEngine {
                         id = "ev_hdr_${ev.id}",
                         title = "رؤوس أمان مفقودة (دليل محفوظ)",
                         severity = RiskSeverity.MEDIUM,
+                        confidence = ev.confidence.coerceIn(50, 95),
                         source = ev.assetLabel.ifBlank { "Saved Evidence" },
                         evidenceDetail = ev.observedValue,
                         remediation = "أضف رؤوس الحماية الناقصة على خادم الويب."
@@ -306,6 +450,7 @@ object SecurityRiskEngine {
                         id = "ev_tls_${ev.id}",
                         title = "شهادة TLS منتهية (دليل محفوظ)",
                         severity = RiskSeverity.CRITICAL,
+                        confidence = ev.confidence.coerceIn(60, 98),
                         source = ev.assetLabel.ifBlank { "Saved Evidence" },
                         evidenceDetail = ev.observedValue,
                         remediation = "جدّد الشهادة فوراً."
@@ -314,7 +459,10 @@ object SecurityRiskEngine {
             }
         }
 
-        val sorted = findings.sortedByDescending { it.severity.weight }
+        val sorted = findings.sortedWith(
+            compareByDescending<RiskFinding> { it.severity.weight }
+                .thenByDescending { it.confidence }
+        )
         val penalty = sorted.sumOf { it.severity.weight }.coerceAtMost(100)
         val postureScore = (100 - penalty).coerceIn(0, 100)
 

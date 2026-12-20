@@ -179,6 +179,13 @@ fun RiskScreen(
                             RiskSeverityBadge(severity = finding.severity)
                         }
                         Spacer(modifier = Modifier.height(6.dp))
+                        StatusPill(
+                            label = "درجة الثقة: ${finding.confidence}%",
+                            color = if (finding.confidence >= 88) EmeraldSoft else CyanPulse,
+                            containerColor = AbyssSurface,
+                            showDot = false
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
                         LtrTechText(text = "${finding.source} · ${finding.evidenceDetail}", color = CyanPulse)
                         Spacer(modifier = Modifier.height(8.dp))
                         Surface(

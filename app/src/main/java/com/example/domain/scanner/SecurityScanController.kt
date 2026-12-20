@@ -150,39 +150,14 @@ class SecurityScanController {
             }
         }
         s.tlsResult?.takeIf { it.error == null }?.let { tls ->
-            collected.add(
-                EvidenceEntity(
-                    assetId = assetId,
-                    assetLabel = host,
-                    category = "CERTIFICATE",
-                    sourceEngine = "NATIVE_TLS_ANALYZER",
-                    indicatorKey = "TLS/${tls.protocol}",
-                    observedValue = "${tls.protocol} | ${tls.cipherSuite} | Until ${tls.validUntil} | ${if (tls.isExpired) "EXPIRED" else "VALID"}",
-                    extractedVendor = "",
-                    extractedProduct = "",
-                    extractedVersion = "",
-                    confidence = 92,
-                    notes = tls.warnings.joinToString(" · ")
-                )
-            )
+            com.example.domain.network.TlsAnalyzer.tlsResultToEvidence(host, tls).forEach { ev ->
+                collected.add(ev.copy(assetId = assetId))
+            }
         }
-        s.dnsResult?.takeIf { it.error == null && it.dohAvailable }?.let { dns ->
-            val summary = "SPF=${if (dns.spfRecord.isNotBlank()) "YES" else "NO"} | DMARC=${if (dns.dmarcRecord.isNotBlank()) "YES" else "NO"} | DNSSEC=${dns.dnssecValidated}"
-            collected.add(
-                EvidenceEntity(
-                    assetId = assetId,
-                    assetLabel = host,
-                    category = "CONFIG",
-                    sourceEngine = "NATIVE_DNS_ANALYZER",
-                    indicatorKey = "DNS Posture",
-                    observedValue = summary,
-                    extractedVendor = "",
-                    extractedProduct = "",
-                    extractedVersion = "",
-                    confidence = 88,
-                    notes = dns.warnings.joinToString(" · ")
-                )
-            )
+        s.dnsResult?.takeIf { it.dohAvailable || it.udpProbe?.reachable == true }?.let { dns ->
+            DnsAnalyzer.dnsResultToEvidence(host, dns).forEach { ev ->
+                collected.add(ev.copy(assetId = assetId))
+            }
         }
         return collected
     }

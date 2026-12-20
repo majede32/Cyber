@@ -11,6 +11,7 @@ import com.example.domain.network.PortFinding
 import com.example.domain.network.PortScanResult
 import com.example.domain.network.SecurityHeaderCheck
 import com.example.domain.network.TlsAnalysisResult
+import com.example.domain.network.TlsAnalyzer
 import com.example.domain.network.WebFingerprintResult
 import com.example.domain.report.ReportBuilder
 import com.example.domain.risk.RiskSeverity
@@ -45,9 +46,108 @@ class CyberLabEngineTest {
     }
 
     @Test
+    fun dnsAnalyzer_evaluatesSpfDmarcPolicyAndBuildsEvidence() {
+        assertTrue(DnsAnalyzer.evaluateSpfPolicy("v=spf1 +all").isNotBlank())
+        assertTrue(DnsAnalyzer.evaluateSpfPolicy("v=spf1 -all").isBlank())
+        assertTrue(DnsAnalyzer.evaluateDmarcPolicy("v=DMARC1; p=none; rua=mailto:a@b.com").isNotBlank())
+        assertTrue(DnsAnalyzer.evaluateDmarcPolicy("v=DMARC1; p=reject").isBlank())
+
+        val dns = DnsAnalysisResult(
+            host = "example.com",
+            aRecords = listOf("93.184.216.34"),
+            spfRecord = "v=spf1 +all",
+            dmarcRecord = "v=DMARC1; p=none",
+            spfPolicyWarning = "weak spf",
+            dmarcPolicyWarning = "monitor only",
+            dnssecValidated = true,
+            dohAvailable = true
+        )
+        val evidence = DnsAnalyzer.dnsResultToEvidence("example.com", dns)
+        assertEquals(3, evidence.size)
+        assertTrue(evidence.all { it.sourceEngine == "NATIVE_DNS_ANALYZER" && it.confidence >= 88 })
+    }
+
+    @Test
+    fun dnsAnalyzer_udpPacketAndResponseHeaderParser_workAccurately() {
+        val query = DnsAnalyzer.buildDnsQueryPacket("example.com", 0x1234)
+        assertEquals(0x12.toByte(), query[0])
+        assertEquals(0x34.toByte(), query[1])
+        assertEquals(0x01.toByte(), query[5]) // QDCOUNT = 1
+
+        // Synthetic DNS response: TX=0x1234, QR=1, TC=1, RCODE=0 (NOERROR), ANCOUNT=2
+        val resp = byteArrayOf(
+            0x12, 0x34,
+            0x82.toByte(), 0x80.toByte(),
+            0x00, 0x01,
+            0x00, 0x02,
+            0x00, 0x00,
+            0x00, 0x00
+        )
+        val parsed = DnsAnalyzer.parseDnsResponseHeader(resp, resp.size, expectedTxId = 0x1234)
+        assertNotNull(parsed)
+        assertTrue(parsed!!.reachable)
+        assertEquals("NOERROR", parsed.rcodeLabel)
+        assertEquals(2, parsed.answerCount)
+        assertTrue(parsed.truncated)
+
+        // Wrong transaction ID must be rejected
+        assertEquals(null, DnsAnalyzer.parseDnsResponseHeader(resp, resp.size, expectedTxId = 0x9999))
+    }
+
+    @Test
+    fun scanner_standardDiscoveryPaths_has20CuratedNonSecretEndpoints() {
+        val paths = AuthorizedSecurityScanner.STANDARD_DISCOVERY_PATHS.map { it.first }
+        assertEquals(20, paths.size)
+        assertTrue(paths.contains("/admin"))
+        assertTrue(paths.contains("/login"))
+        assertTrue(paths.contains("/api"))
+        assertTrue(paths.contains("/health"))
+        assertTrue(paths.contains("/uploads"))
+        assertFalse(paths.any { it.contains(".env") || it.contains(".git") || it.contains(".sql") })
+    }
+
+    @Test
+    fun tlsAnalyzer_matchesCertHostname_handlesExactAndWildcard() {
+        assertTrue(TlsAnalyzer.matchesCertHostname("api.example.com", listOf("*.example.com")))
+        assertFalse(TlsAnalyzer.matchesCertHostname("a.b.example.com", listOf("*.example.com")))
+        assertFalse(TlsAnalyzer.matchesCertHostname("example.com", listOf("*.example.com")))
+        assertTrue(TlsAnalyzer.matchesCertHostname("example.com", listOf("EXAMPLE.COM")))
+        assertEquals("example.com", TlsAnalyzer.extractCommonName("O=Test, CN=example.com, C=US"))
+
+        val tls = TlsAnalysisResult(
+            host = "lab.local",
+            port = 443,
+            protocol = "TLSv1.3",
+            cipherSuite = "TLS_AES_256_GCM_SHA384",
+            subject = "CN=lab.local",
+            issuer = "CN=lab.local",
+            validUntil = "2027-01-01",
+            isSelfSigned = true,
+            hostnameMatches = true
+        )
+        val evidence = TlsAnalyzer.tlsResultToEvidence("lab.local", tls)
+        assertEquals(2, evidence.size)
+        assertTrue(evidence.any { it.observedValue.contains("SELF_SIGNED") })
+    }
+
+    @Test
     fun scanner_sanitizeHost_stripsSchemePortAndPath() {
         assertEquals("example.com", AuthorizedSecurityScanner.sanitizeHost("https://example.com:8443/admin?a=1#top"))
         assertEquals("192.168.1.10", AuthorizedSecurityScanner.sanitizeHost("http://192.168.1.10/status"))
+    }
+
+    @Test
+    fun scanner_evaluateSecurityHeader_flagsWeakValues() {
+        val weakHsts = AuthorizedSecurityScanner.evaluateSecurityHeader("Strict-Transport-Security", "max-age=3600")
+        assertTrue(weakHsts.present)
+        assertTrue(weakHsts.weakReason.isNotBlank())
+
+        val strongHsts = AuthorizedSecurityScanner.evaluateSecurityHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+        assertTrue(strongHsts.present)
+        assertTrue(strongHsts.weakReason.isBlank())
+
+        val badXcto = AuthorizedSecurityScanner.evaluateSecurityHeader("X-Content-Type-Options", "invalid")
+        assertTrue(badXcto.weakReason.isNotBlank())
     }
 
     @Test
@@ -125,7 +225,7 @@ class CyberLabEngineTest {
     }
 
     @Test
-    fun riskEngine_evaluate_scoresCriticalHighAndMediumFindingsWithinBounds() {
+    fun riskEngine_evaluate_scoresFindingsWithConfidenceWithinBounds() {
         val ports = PortScanResult(
             host = "lab.local",
             resolvedIp = "10.0.0.5",
@@ -144,9 +244,11 @@ class CyberLabEngineTest {
             serverHeader = "nginx/1.22.0",
             securityHeaders = listOf(
                 SecurityHeaderCheck("Strict-Transport-Security", false, ""),
-                SecurityHeaderCheck("Content-Security-Policy", false, "")
+                SecurityHeaderCheck("Content-Security-Policy", true, "default-src * 'unsafe-inline' 'unsafe-eval'", "weak")
             ),
             corsWildcard = true,
+            allowedHttpMethods = listOf("GET", "POST", "TRACE"),
+            dangerousHttpMethods = listOf("TRACE"),
             cookieWarnings = listOf("Cookie 'sid' يفتقر إلى: Secure, HttpOnly")
         )
         val tls = TlsAnalysisResult(
@@ -154,21 +256,25 @@ class CyberLabEngineTest {
             port = 443,
             protocol = "TLSv1.0",
             cipherSuite = "TLS_RSA_WITH_RC4_128_SHA",
-            subject = "CN=lab.local",
-            issuer = "CN=Test CA",
+            subject = "CN=other.local",
+            issuer = "CN=other.local",
             validFrom = "2020-01-01",
             validUntil = "2021-01-01",
             daysRemaining = -100,
             isExpired = true,
             isExpiringSoon = false,
             isWeakProtocol = true,
-            isWeakCipher = true
+            isWeakCipher = true,
+            isSelfSigned = true,
+            hostnameMatches = false
         )
         val dns = DnsAnalysisResult(
             host = "example.com",
             dohAvailable = true,
-            spfRecord = "",
-            dmarcRecord = "",
+            spfRecord = "v=spf1 +all",
+            spfPolicyWarning = "weak",
+            dmarcRecord = "v=DMARC1; p=none",
+            dmarcPolicyWarning = "monitor",
             caaRecords = emptyList(),
             dnssecValidated = false
         )
@@ -183,8 +289,9 @@ class CyberLabEngineTest {
         assertTrue(report.score in 0..100)
         assertEquals(0, report.score)
         assertEquals(3, report.criticalCount) // Telnet, Redis, Expired TLS
-        assertTrue(report.highCount >= 2)     // Weak protocol, Weak cipher
-        assertTrue(report.mediumCount >= 5)   // Headers, CORS, Cookie, SPF, DMARC
+        assertTrue(report.highCount >= 5)     // Self-signed, Hostname mismatch, Weak protocol, Weak cipher, SPF +all
+        assertTrue(report.mediumCount >= 4)   // Headers, TRACE, CORS, Cookie
+        assertTrue(report.findings.all { it.confidence in 1..100 })
         assertEquals(RiskSeverity.CRITICAL, report.findings.first().severity)
     }
 
@@ -197,10 +304,10 @@ class CyberLabEngineTest {
             executiveSummary = "Initial",
             assetCount = 2,
             evidenceCount = 5,
-            matchCount = 1,
-            noMatchCount = 2,
-            insufficientCount = 3,
-            nvdSourceLabel = "local",
+            criticalCount = 1,
+            highCount = 2,
+            mediumCount = 3,
+            sourceLabel = "local",
             markdownBody = "clean"
         )
         val newer = SecurityReportEntity(
@@ -210,10 +317,10 @@ class CyberLabEngineTest {
             executiveSummary = "Updated",
             assetCount = 4,
             evidenceCount = 9,
-            matchCount = 3,
-            noMatchCount = 1,
-            insufficientCount = 2,
-            nvdSourceLabel = "local",
+            criticalCount = 3,
+            highCount = 1,
+            mediumCount = 2,
+            sourceLabel = "local",
             markdownBody = "Line 1\n<img src=x onerror=alert(1)>"
         )
 
