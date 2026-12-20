@@ -1,0 +1,272 @@
+package com.example.ui.screens
+
+import android.content.Intent
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Assessment
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.data.local.SecurityReportEntity
+import com.example.ui.components.CyberCard
+import com.example.ui.components.EmptyStatePanel
+import com.example.ui.components.StatusPill
+import com.example.ui.theme.AbyssSurface
+import com.example.ui.theme.AmberContainer
+import com.example.ui.theme.AmberSoft
+import com.example.ui.theme.CyanContainer
+import com.example.ui.theme.CyanPulse
+import com.example.ui.theme.DeckSurface
+import com.example.ui.theme.EmeraldContainer
+import com.example.ui.theme.EmeraldSoft
+import com.example.ui.theme.OnCyanDark
+import com.example.ui.theme.SlateContainer
+import com.example.ui.theme.SlateNoMatch
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.TextSecondary
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@Composable
+fun ReportsScreen(
+    reports: List<SecurityReportEntity>,
+    onGenerateReport: (title: String, scope: String) -> Unit,
+    onDeleteReport: (Long) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    var showCreateDialog by remember { mutableStateOf(false) }
+    var activeReport by remember { mutableStateOf<SecurityReportEntity?>(null) }
+    val dateFormat = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US) }
+
+    fun shareReport(report: SecurityReportEntity) {
+        val sendIntent = Intent().apply {
+            action = Intent.ACTION_SEND
+            putExtra(Intent.EXTRA_SUBJECT, report.title)
+            putExtra(Intent.EXTRA_TEXT, report.markdownBody)
+            type = "text/plain"
+        }
+        context.startActivity(Intent.createChooser(sendIntent, "مشاركة تقرير CYBER LAB"))
+    }
+
+    Box(
+        modifier = modifier.fillMaxSize(),
+        contentAlignment = Alignment.TopCenter
+    ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 760.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 92.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            item {
+                Column {
+                    Text(
+                        text = "التقارير الأمنية المحلية",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = TextPrimary
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "إنتاج وحفظ ومشاركة تقارير منظمة بصيغة Markdown تجمع الأصول والأدلة وتقييمات CVE V2.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextSecondary
+                    )
+                }
+            }
+
+            if (reports.isEmpty()) {
+                item {
+                    EmptyStatePanel(
+                        icon = Icons.Outlined.Assessment,
+                        title = stringResource(R.string.empty_reports_title),
+                        body = stringResource(R.string.empty_reports_body),
+                        action = {
+                            Button(
+                                onClick = { showCreateDialog = true },
+                                colors = ButtonDefaults.buttonColors(containerColor = CyanPulse, contentColor = OnCyanDark),
+                                modifier = Modifier.testTag("create_first_report_button")
+                            ) {
+                                Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("إنشاء تقرير الآن", style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
+                    )
+                }
+            } else {
+                items(reports, key = { it.id }) { report ->
+                    CyberCard(onClick = { activeReport = report }) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(report.title, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                                Text(
+                                    text = "${dateFormat.format(Date(report.createdAt))} · ${report.nvdSourceLabel}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextSecondary
+                                )
+                            }
+                            Row {
+                                IconButton(
+                                    onClick = { shareReport(report) },
+                                    modifier = Modifier.testTag("share_report_${report.id}")
+                                ) {
+                                    Icon(Icons.Outlined.Share, contentDescription = stringResource(R.string.cd_share), tint = CyanPulse)
+                                }
+                                IconButton(
+                                    onClick = { onDeleteReport(report.id) },
+                                    modifier = Modifier.testTag("delete_report_${report.id}")
+                                ) {
+                                    Icon(Icons.Outlined.DeleteOutline, contentDescription = stringResource(R.string.cd_delete), tint = TextSecondary)
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(report.executiveSummary, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            StatusPill("${report.matchCount} تطابق", EmeraldSoft, EmeraldContainer, showDot = false)
+                            StatusPill("${report.noMatchCount} غير مطابق", SlateNoMatch, SlateContainer, showDot = false)
+                            StatusPill("${report.insufficientCount} غير كافٍ", AmberSoft, AmberContainer, showDot = false)
+                        }
+                    }
+                }
+            }
+        }
+
+        FloatingActionButton(
+            onClick = { showCreateDialog = true },
+            containerColor = CyanPulse,
+            contentColor = OnCyanDark,
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(18.dp)
+                .testTag("create_report_fab")
+        ) {
+            Icon(Icons.Outlined.Add, contentDescription = stringResource(R.string.cd_add))
+        }
+    }
+
+    if (showCreateDialog) {
+        var title by remember { mutableStateOf("") }
+        var scope by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showCreateDialog = false },
+            containerColor = DeckSurface,
+            title = { Text("إنشاء تقرير أمني محلي", color = TextPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CyberTextField(title, { title = it }, "عنوان التقرير", "مراجعة أصول المختبر")
+                    CyberTextField(scope, { scope = it }, "النطاق المصرّح به (اختياري)", "شبكة الاختبار الداخلية")
+                    Text(
+                        text = "سيتم تضمين جميع الأصول والأدلة وتقييمات CVE V2 الحالية تلقائياً دون إرسال أي بيانات خارج الجهاز.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onGenerateReport(title, scope)
+                        showCreateDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = CyanPulse, contentColor = OnCyanDark)
+                ) {
+                    Text("توليد وحفظ")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreateDialog = false }) {
+                    Text("إلغاء", color = TextSecondary)
+                }
+            }
+        )
+    }
+
+    activeReport?.let { report ->
+        AlertDialog(
+            onDismissRequest = { activeReport = null },
+            containerColor = DeckSurface,
+            title = { Text(report.title, color = TextPrimary) },
+            text = {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    StatusPill(report.nvdSourceLabel, CyanPulse, CyanContainer, showDot = false)
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = AbyssSurface,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = report.markdownBody,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextPrimary,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { shareReport(report) },
+                    colors = ButtonDefaults.buttonColors(containerColor = CyanPulse, contentColor = OnCyanDark)
+                ) {
+                    Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("مشاركة")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { activeReport = null }) {
+                    Text("إغلاق", color = TextSecondary)
+                }
+            }
+        )
+    }
+}

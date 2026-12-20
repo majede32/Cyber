@@ -1,0 +1,8 @@
+{
+  "name": "Remix CYBER LAB",
+  "description": "مختبر أمني محلي لتحليل الأصول والأدلة وربط قاعدة NVD عبر Android SAF مع محرك CVE V2 المحافظ",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
