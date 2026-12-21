@@ -567,6 +567,21 @@ fun DnsResultCard(dns: DnsAnalysisResult) {
                     )
                 }
             }
+            if (dns.dnssecNote.isNotBlank()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = AbyssSurface,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = dns.dnssecNote,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (dns.dnssecValidated == true) EmeraldSoft else TextSecondary,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+            }
             dns.udpProbe?.let { udp ->
                 Spacer(modifier = Modifier.height(8.dp))
                 Surface(
@@ -600,6 +615,46 @@ fun DnsResultCard(dns: DnsAnalysisResult) {
                 Text("⚠ $w", style = MaterialTheme.typography.bodySmall, color = AmberSoft)
             }
         }
+    }
+}
+
+@Composable
+fun PassiveOsHintCard(hint: com.example.domain.network.PassiveOsHint) {
+    CyberCard(borderColor = HairlineBorder) {
+        SectionHeader(
+            title = "تلميح النظام / المنصة (تحليل سلبي)",
+            icon = Icons.Outlined.Lan,
+            subtitle = "تقدير محافظ بدرجة ثقة ${hint.confidence}% (بدون فحص خام)"
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = hint.inferredFamily,
+                style = MaterialTheme.typography.titleSmall,
+                color = CyanPulse,
+                modifier = Modifier.weight(1f)
+            )
+            StatusPill(
+                label = "ثقة ${hint.confidence}%",
+                color = if (hint.confidence >= 60) TealSecondary else AmberSoft,
+                containerColor = if (hint.confidence >= 60) TealContainer else AmberContainer,
+                showDot = false
+            )
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        hint.signals.forEach { sig ->
+            Text("• $sig", style = MaterialTheme.typography.bodySmall, color = TextPrimary)
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = hint.limitationNote,
+            style = MaterialTheme.typography.labelSmall,
+            color = TextSecondary
+        )
     }
 }
 

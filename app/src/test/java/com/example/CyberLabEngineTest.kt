@@ -642,4 +642,67 @@ class CyberLabEngineTest {
         assertEquals("Ubiquiti Networks", com.example.domain.network.OuiVendorLookup.lookupVendor("F09FC2112233"))
         assertEquals(null, com.example.domain.network.OuiVendorLookup.lookupVendor("123"))
     }
+
+    @Test
+    fun dnsAnalyzer_evaluateDnssecPosture_reportsAdDnskeyDsAndLimits() {
+        assertTrue(DnsAnalyzer.evaluateDnssecPosture(true, 2, 1).contains("AD=true"))
+        assertTrue(DnsAnalyzer.evaluateDnssecPosture(true, 2, 1).contains("المحلّل"))
+        assertTrue(DnsAnalyzer.evaluateDnssecPosture(false, 2, 0).contains("سلسلة الثقة"))
+        assertTrue(DnsAnalyzer.evaluateDnssecPosture(false, 0, 0).contains("غير موقّع"))
+        assertTrue(DnsAnalyzer.evaluateDnssecPosture(null, 0, 0).contains("غير متاحة"))
+    }
+
+    @Test
+    fun passiveOsHintEngine_staysConservativeAndHonestAboutAndroidLimits() {
+        val linuxPorts = PortScanResult(
+            host = "lab.local",
+            resolvedIp = "10.0.0.10",
+            scannedCount = 2,
+            openFindings = listOf(PortFinding(22, true, "SSH", 5, banner = "SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13")),
+            durationMs = 10
+        )
+        val linuxHint = com.example.domain.network.PassiveOsHintEngine.infer(linuxPorts, null)
+        assertNotNull(linuxHint)
+        assertEquals("Linux / Unix-like", linuxHint!!.inferredFamily)
+        assertTrue(linuxHint.confidence in 40..80)
+        assertTrue(linuxHint.limitationNote.contains("TTL"))
+
+        val winPorts = PortScanResult(
+            host = "win.local",
+            resolvedIp = "10.0.0.20",
+            scannedCount = 2,
+            openFindings = listOf(PortFinding(3389, true, "RDP", 8)),
+            durationMs = 15
+        )
+        val winWeb = WebFingerprintResult(
+            targetUrl = "https://win.local",
+            finalUrl = "https://win.local",
+            statusCode = 200,
+            latencyMs = 20,
+            serverHeader = "Microsoft-IIS/10.0",
+            poweredByHeader = "ASP.NET"
+        )
+        val winHint = com.example.domain.network.PassiveOsHintEngine.infer(winPorts, winWeb)
+        assertNotNull(winHint)
+        assertEquals("Windows Server", winHint!!.inferredFamily)
+        assertTrue(winHint.confidence <= 80)
+
+        val cdnWeb = WebFingerprintResult(
+            targetUrl = "https://site.example.com",
+            finalUrl = "https://site.example.com",
+            statusCode = 200,
+            latencyMs = 20,
+            behindCdnProvider = "Cloudflare"
+        )
+        val cdnHint = com.example.domain.network.PassiveOsHintEngine.infer(null, cdnWeb)
+        assertNotNull(cdnHint)
+        assertTrue(cdnHint!!.inferredFamily.contains("CDN"))
+    }
+
+    @Test
+    fun toolHealthChecker_reportsEightNativeEnginesHonestly() {
+        val engines = com.example.domain.tools.ToolHealthChecker.checkAll(isNetworkConnected = true)
+        assertEquals(8, engines.size)
+        assertFalse(engines.any { it.name.contains("Nmap", true) || it.name.contains("Nikto", true) || it.name.contains("Gobuster", true) })
+    }
 }

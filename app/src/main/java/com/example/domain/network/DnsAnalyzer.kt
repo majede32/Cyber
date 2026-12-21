@@ -43,6 +43,9 @@ data class DnsAnalysisResult(
     val spfPolicyWarning: String = "",
     val dmarcPolicyWarning: String = "",
     val dnssecValidated: Boolean? = null,
+    val dnskeyCount: Int = 0,
+    val dsCount: Int = 0,
+    val dnssecNote: String = "",
     val warnings: List<String> = emptyList(),
     val latencyMs: Long = 0L,
     val dohAvailable: Boolean = false,
@@ -90,6 +93,8 @@ object DnsAnalyzer {
             var ns = emptyList<String>()
             var txt = emptyList<String>()
             var caa = emptyList<String>()
+            var dnskeyCount = 0
+            var dsCount = 0
             var dmarc = ""
             val dkimFound = mutableListOf<String>()
 
@@ -103,6 +108,8 @@ object DnsAnalyzer {
                     ns = queryDoh(host, "NS", timeoutMs)?.answers.orEmpty()
                     txt = queryDoh(host, "TXT", timeoutMs)?.answers.orEmpty()
                     caa = queryDoh(host, "CAA", timeoutMs)?.answers.orEmpty()
+                    dnskeyCount = queryDoh(host, "DNSKEY", timeoutMs)?.answers?.size ?: 0
+                    dsCount = queryDoh(host, "DS", timeoutMs)?.answers?.size ?: 0
                     dmarc = queryDoh("_dmarc.$host", "TXT", timeoutMs)
                         ?.answers
                         ?.firstOrNull { it.contains("v=DMARC1", ignoreCase = true) }
@@ -137,6 +144,12 @@ object DnsAnalyzer {
                 if (dnssecAd == false) warnings.add("توقيع DNSSEC غير مُفعّل أو غير مُتحقق منه.")
             }
 
+            val dnssecNote = if (!isIp && dohOk) {
+                evaluateDnssecPosture(dnssecAd, dnskeyCount, dsCount)
+            } else if (!isIp && !useExternalDoh) {
+                "يتطلب فحص DNSSEC/DKIM تفعيل DoH؛ التحقق هنا يعتمد على راية المحلّل (AD) وليس تحققاً تشفيرياً محلياً كاملاً."
+            } else ""
+
             val udpProbe = probeUdpDns53Internal(host, queryDomain = if (isIp) "example.com" else host, timeoutMs = 2000)
 
             DnsAnalysisResult(
@@ -155,6 +168,9 @@ object DnsAnalyzer {
                 spfPolicyWarning = spfWarn,
                 dmarcPolicyWarning = dmarcWarn,
                 dnssecValidated = dnssecAd,
+                dnskeyCount = dnskeyCount,
+                dsCount = dsCount,
+                dnssecNote = dnssecNote,
                 warnings = warnings,
                 latencyMs = System.currentTimeMillis() - start,
                 dohAvailable = dohOk,
@@ -304,6 +320,18 @@ object DnsAnalyzer {
             1 -> "حماية البريد ضعيفة (يُفضّل استكمال SPF وDKIM وDMARC)."
             else -> "حماية البريد غير مكتملة — النطاق معرّض لانتحال البريد."
         }
+    }
+
+    /** Pure-Kotlin evaluator explaining DNSSEC status honestly (resolver AD flag vs local root trust chain). */
+    internal fun evaluateDnssecPosture(adFlag: Boolean?, dnskeyCount: Int, dsCount: Int): String = when {
+        adFlag == true ->
+            "DNSSEC مُتحقق عبر محلّل DoH (AD=true · DNSKEY=$dnskeyCount · DS=$dsCount). تنبيه: التحقق يعتمد على المحلّل وليس تحققاً تشفيرياً محلياً من الجذر."
+        dnskeyCount > 0 || dsCount > 0 ->
+            "توجد سجلات توقيع (DNSKEY=$dnskeyCount · DS=$dsCount) لكن راية AD=false؛ قد تكون سلسلة الثقة غير مكتملة أو غير مُتحقق منها عبر المحلّل."
+        adFlag == false ->
+            "لم تُرصد سجلات DNSKEY/DS وراية AD=false؛ النطاق يبدو غير موقّع بـ DNSSEC (النتيجة تعتمد على استجابة المحلّل)."
+        else ->
+            "حالة DNSSEC غير متاحة."
     }
 
     fun dnsResultToEvidence(host: String, dns: DnsAnalysisResult): List<EvidenceEntity> {

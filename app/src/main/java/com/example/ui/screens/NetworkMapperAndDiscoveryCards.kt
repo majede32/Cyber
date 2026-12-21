@@ -358,7 +358,7 @@ fun ScheduledAuditCard(
     isAuthorized: Boolean,
     config: AuditScheduleConfig,
     history: List<ScheduledAuditRecord>,
-    onSchedule: (target: String, intervalHours: Long) -> Unit,
+    onSchedule: (target: String, intervalHours: Long, unmeteredOnly: Boolean) -> Unit,
     onCancel: () -> Unit,
     onClearHistory: () -> Unit
 ) {
@@ -368,18 +368,28 @@ fun ScheduledAuditCard(
     var selectedHours by remember(config.intervalHours) {
         mutableLongStateOf(if (config.intervalHours >= 168L) 168L else 24L)
     }
+    var unmeteredOnly by remember(config.unmeteredOnly) {
+        mutableStateOf(config.unmeteredOnly)
+    }
     val df = remember { SimpleDateFormat("MM-dd HH:mm", Locale.US) }
 
     CyberCard(borderColor = if (config.enabled) EmeraldSoft.copy(alpha = 0.4f) else HairlineBorder) {
         SectionHeader(
             title = "جدولة الفحص الدوري (WorkManager)",
             icon = Icons.Outlined.Schedule,
-            subtitle = if (config.enabled) "نشط على ${config.target} كل ${if (config.intervalHours >= 168L) "أسبوع" else "24 ساعة"}" else "تدقيق خلفي خفيف (TLS + رؤوس HTTP + DNS محلي)"
+            subtitle = if (config.enabled) {
+                "نشط على ${config.target} كل ${if (config.intervalHours >= 168L) "أسبوع" else "24 ساعة"}${if (config.unmeteredOnly) " · Wi-Fi فقط" else ""}"
+            } else {
+                "تدقيق خلفي خفيف (TLS + رؤوس HTTP + DNS محلي · بطارية منخفضة آمنة)"
+            }
         )
         Spacer(modifier = Modifier.height(8.dp))
         CyberTextField(schedTarget, { schedTarget = it }, "هدف التدقيق الدوري المصرّح به", "example.com")
         Spacer(modifier = Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             FilterChip(
                 selected = selectedHours == 24L,
                 onClick = { selectedHours = 24L },
@@ -392,11 +402,17 @@ fun ScheduledAuditCard(
                 label = { Text("أسبوعياً (7d)", style = MaterialTheme.typography.labelMedium) },
                 colors = FilterChipDefaults.filterChipColors(selectedContainerColor = TealContainer, selectedLabelColor = TealSecondary)
             )
+            FilterChip(
+                selected = unmeteredOnly,
+                onClick = { unmeteredOnly = !unmeteredOnly },
+                label = { Text("Wi-Fi فقط", style = MaterialTheme.typography.labelMedium) },
+                colors = FilterChipDefaults.filterChipColors(selectedContainerColor = EmeraldContainer, selectedLabelColor = EmeraldSoft)
+            )
         }
         Spacer(modifier = Modifier.height(8.dp))
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(
-                onClick = { onSchedule(schedTarget, selectedHours) },
+                onClick = { onSchedule(schedTarget, selectedHours, unmeteredOnly) },
                 enabled = isAuthorized && schedTarget.isNotBlank(),
                 modifier = Modifier.weight(1f).height(48.dp).testTag("schedule_audit_button"),
                 colors = ButtonDefaults.buttonColors(containerColor = EmeraldSoft, contentColor = OnCyanDark),

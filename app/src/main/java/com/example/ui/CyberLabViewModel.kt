@@ -246,13 +246,13 @@ class CyberLabViewModel(application: Application) : AndroidViewModel(application
     }
 
     // --- Scheduled Background Audits (WorkManager) ---
-    fun schedulePeriodicAudit(target: String, intervalHours: Long) {
+    fun schedulePeriodicAudit(target: String, intervalHours: Long, unmeteredOnly: Boolean = true) {
         val clean = AuthorizedSecurityScanner.sanitizeHost(target)
         if (!AuthorizedSecurityScanner.isValidHostOrIp(clean)) {
             viewModelScope.launch { _toastMessage.emit("أدخل هدفاً صالحاً لجدولة التدقيق.") }
             return
         }
-        val cfg = AuditScheduler.schedule(getApplication(), clean, intervalHours)
+        val cfg = AuditScheduler.schedule(getApplication(), clean, intervalHours, unmeteredOnly)
         _scheduleConfig.value = cfg
         viewModelScope.launch {
             _toastMessage.emit("تم تفعيل الجدولة الدورية لـ ${cfg.target}.")

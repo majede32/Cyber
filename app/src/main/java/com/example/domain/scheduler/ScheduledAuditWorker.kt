@@ -1,6 +1,7 @@
 package com.example.domain.scheduler
 
 import android.content.Context
+import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -16,7 +17,8 @@ import java.util.concurrent.TimeUnit
 data class AuditScheduleConfig(
     val enabled: Boolean = false,
     val target: String = "",
-    val intervalHours: Long = 24L
+    val intervalHours: Long = 24L,
+    val unmeteredOnly: Boolean = true
 )
 
 data class ScheduledAuditRecord(
@@ -36,6 +38,7 @@ object AuditScheduler {
     private const val KEY_ENABLED = "enabled"
     private const val KEY_TARGET = "target"
     private const val KEY_INTERVAL = "interval_hours"
+    private const val KEY_UNMETERED = "unmetered_only"
     private const val KEY_HISTORY = "history_lines"
     private const val WORK_NAME = "cyber_lab_periodic_audit"
     private const val MAX_HISTORY = 15
@@ -45,11 +48,17 @@ object AuditScheduler {
         return AuditScheduleConfig(
             enabled = sp.getBoolean(KEY_ENABLED, false),
             target = sp.getString(KEY_TARGET, "").orEmpty(),
-            intervalHours = sp.getLong(KEY_INTERVAL, 24L)
+            intervalHours = sp.getLong(KEY_INTERVAL, 24L),
+            unmeteredOnly = sp.getBoolean(KEY_UNMETERED, true)
         )
     }
 
-    fun schedule(context: Context, target: String, intervalHours: Long = 24L): AuditScheduleConfig {
+    fun schedule(
+        context: Context,
+        target: String,
+        intervalHours: Long = 24L,
+        unmeteredOnly: Boolean = true
+    ): AuditScheduleConfig {
         val cleanHost = AuthorizedSecurityScanner.sanitizeHost(target)
         val validInterval = if (intervalHours >= 168L) 168L else 24L
         val sp = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -57,15 +66,17 @@ object AuditScheduler {
             .putBoolean(KEY_ENABLED, true)
             .putString(KEY_TARGET, cleanHost)
             .putLong(KEY_INTERVAL, validInterval)
+            .putBoolean(KEY_UNMETERED, unmeteredOnly)
             .apply()
 
         val constraints = Constraints.Builder()
-            .setRequiredNetworkType(NetworkType.CONNECTED)
+            .setRequiredNetworkType(if (unmeteredOnly) NetworkType.UNMETERED else NetworkType.CONNECTED)
             .setRequiresBatteryNotLow(true)
             .build()
 
         val request = PeriodicWorkRequestBuilder<ScheduledAuditWorker>(validInterval, TimeUnit.HOURS)
             .setConstraints(constraints)
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.MINUTES)
             .build()
 
         WorkManager.getInstance(context).enqueueUniquePeriodicWork(
@@ -73,16 +84,22 @@ object AuditScheduler {
             ExistingPeriodicWorkPolicy.UPDATE,
             request
         )
-        return AuditScheduleConfig(enabled = true, target = cleanHost, intervalHours = validInterval)
+        return AuditScheduleConfig(
+            enabled = true,
+            target = cleanHost,
+            intervalHours = validInterval,
+            unmeteredOnly = unmeteredOnly
+        )
     }
 
     fun cancel(context: Context): AuditScheduleConfig {
         val sp = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val target = sp.getString(KEY_TARGET, "").orEmpty()
         val interval = sp.getLong(KEY_INTERVAL, 24L)
+        val unmetered = sp.getBoolean(KEY_UNMETERED, true)
         sp.edit().putBoolean(KEY_ENABLED, false).apply()
         WorkManager.getInstance(context).cancelUniqueWork(WORK_NAME)
-        return AuditScheduleConfig(enabled = false, target = target, intervalHours = interval)
+        return AuditScheduleConfig(enabled = false, target = target, intervalHours = interval, unmeteredOnly = unmetered)
     }
 
     fun appendHistory(context: Context, record: ScheduledAuditRecord) {
@@ -156,6 +173,9 @@ class ScheduledAuditWorker(
         }
         val dnsPart = if (dns.error == null) "A:${dns.aRecords.size}" else "DNS تعذر"
         val isOk = web.error == null || tls.error == null
+        if (!isOk && runAttemptCount < 1) {
+            return Result.retry()
+        }
 
         AuditScheduler.appendHistory(
             applicationContext,

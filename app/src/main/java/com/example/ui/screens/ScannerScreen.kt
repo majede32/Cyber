@@ -112,7 +112,7 @@ fun ScannerScreen(
     onStartLanDiscovery: (prefix: String) -> Unit,
     onCancelLanDiscovery: () -> Unit,
     onSaveHostAsAsset: (DiscoveredHost) -> Unit,
-    onScheduleAudit: (target: String, intervalHours: Long) -> Unit,
+    onScheduleAudit: (target: String, intervalHours: Long, unmeteredOnly: Boolean) -> Unit,
     onCancelAudit: () -> Unit,
     onClearAuditHistory: () -> Unit,
     modifier: Modifier = Modifier
@@ -418,6 +418,15 @@ fun ScannerScreen(
                         onSavePortFinding = onSavePortFinding,
                         behindCdnProvider = scanState.webResult?.behindCdnProvider.orEmpty()
                     )
+                }
+            }
+            if (!scanState.isRunning && (scanState.portResult != null || scanState.webResult != null)) {
+                val osHint = com.example.domain.network.PassiveOsHintEngine.infer(
+                    portScan = scanState.portResult,
+                    webResult = scanState.webResult
+                )
+                if (osHint != null) {
+                    item { PassiveOsHintCard(osHint) }
                 }
             }
             scanState.webResult?.let { item { WebResultCard(it) } }

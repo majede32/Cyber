@@ -27,16 +27,16 @@ object ToolHealthChecker {
             EngineHealthStatus(
                 id = "tcp_scanner",
                 name = "TCP Port & Banner Scanner",
-                version = "Kotlin Native 1.3",
+                version = "Kotlin Native 1.4",
                 available = isNetworkConnected,
-                detail = if (isNetworkConnected) "IPv4 + IPv6 عبر Java Socket واستخراج الهوية" else "يتطلب اتصال شبكة"
+                detail = if (isNetworkConnected) "IPv4 + IPv6 + تلميحات نظام سلبية (بدون TTL خام بدون Root)" else "يتطلب اتصال شبكة"
             ),
             EngineHealthStatus(
                 id = "host_discovery",
                 name = "LAN Host Discovery & Mapper",
-                version = "Kotlin Native 1.0",
+                version = "Kotlin Native 1.1",
                 available = isNetworkConnected,
-                detail = "اكتشاف شبكات RFC1918 الخاصة (/24) وخريطة العلاقات"
+                detail = "اكتشاف شبكات RFC1918 الخاصة (/24) + بحث MAC/OUI محلي"
             ),
             EngineHealthStatus(
                 id = "udp_scanner",
@@ -62,23 +62,23 @@ object ToolHealthChecker {
             EngineHealthStatus(
                 id = "dns_analyzer",
                 name = "DNS & Domain Analyzer",
-                version = "Kotlin Native 1.2",
+                version = "Kotlin Native 1.4",
                 available = isNetworkConnected,
-                detail = "IPv4/IPv6 محلي + DoH اختياري (MX/NS/TXT/SPF/DMARC/CNAME)"
+                detail = "IPv4/IPv6 + DoH (SPF/DKIM/DMARC/CAA + DNSSEC AD/DNSKEY/DS)"
             ),
             EngineHealthStatus(
                 id = "risk_engine",
                 name = "Evidence & Risk Intelligence",
-                version = "Kotlin Native 2.0",
+                version = "Kotlin Native 2.1",
                 available = true,
-                detail = "يعمل محلياً دون اتصال (ربط الأدلة + الثقة + تقليل النتائج الخاطئة)"
+                detail = "يعمل محلياً دون اتصال (تصنيف مؤكّد/مؤشر/معلومة + الثقة)"
             ),
             EngineHealthStatus(
                 id = "audit_scheduler",
                 name = "Scheduled Background Audits",
-                version = "WorkManager 1.0",
+                version = "WorkManager 1.1",
                 available = true,
-                detail = "تدقيق دوري خفيف (TLS + Headers + DNS) وسجل محلي"
+                detail = "تدقيق دوري خفيف (Wi-Fi/بطارية + Backoff أسي)"
             )
         )
     }

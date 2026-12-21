@@ -253,7 +253,7 @@ private fun CyberLabApp(viewModel: CyberLabViewModel) {
                             onStartLanDiscovery = { prefix -> viewModel.startLanDiscovery(prefix) },
                             onCancelLanDiscovery = { viewModel.cancelLanDiscovery() },
                             onSaveHostAsAsset = { host -> viewModel.saveDiscoveredHostAsAsset(host) },
-                            onScheduleAudit = { target, hours -> viewModel.schedulePeriodicAudit(target, hours) },
+                            onScheduleAudit = { target, hours, unmetered -> viewModel.schedulePeriodicAudit(target, hours, unmetered) },
                             onCancelAudit = { viewModel.cancelPeriodicAudit() },
                             onClearAuditHistory = { viewModel.clearAuditHistory() }
                         )
