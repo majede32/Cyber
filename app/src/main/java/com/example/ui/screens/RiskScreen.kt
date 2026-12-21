@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,17 +15,24 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Radar
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -33,6 +41,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.domain.risk.FindingClassification
 import com.example.domain.risk.RiskPostureReport
 import com.example.domain.risk.RiskSeverity
 import com.example.ui.components.CyberCard
@@ -63,6 +72,11 @@ fun RiskScreen(
         riskReport.score >= 80 -> EmeraldSoft
         riskReport.score >= 55 -> AmberSoft
         else -> CrimsonSoft
+    }
+    var selectedClass by remember { mutableStateOf<FindingClassification?>(null) }
+    val filteredFindings = remember(riskReport.findings, selectedClass) {
+        if (selectedClass == null) riskReport.findings
+        else riskReport.findings.filter { it.classification == selectedClass }
     }
 
     Box(
@@ -166,11 +180,47 @@ fun RiskScreen(
                     )
                 }
             } else {
-                items(riskReport.findings, key = { it.id }) { finding ->
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = selectedClass == null,
+                            onClick = { selectedClass = null },
+                            label = { Text("الكل (${riskReport.findings.size})", style = MaterialTheme.typography.labelMedium) },
+                            colors = FilterChipDefaults.filterChipColors(selectedContainerColor = CyanContainer, selectedLabelColor = CyanPulse)
+                        )
+                        FilterChip(
+                            selected = selectedClass == FindingClassification.CONFIRMED_ISSUE,
+                            onClick = { selectedClass = FindingClassification.CONFIRMED_ISSUE },
+                            label = { Text("خلل مؤكّد (${riskReport.confirmedCount})", style = MaterialTheme.typography.labelMedium) },
+                            colors = FilterChipDefaults.filterChipColors(selectedContainerColor = CrimsonContainer, selectedLabelColor = CrimsonSoft)
+                        )
+                        FilterChip(
+                            selected = selectedClass == FindingClassification.LIKELY_INDICATOR,
+                            onClick = { selectedClass = FindingClassification.LIKELY_INDICATOR },
+                            label = { Text("مؤشر محتمل (${riskReport.indicatorCount})", style = MaterialTheme.typography.labelMedium) },
+                            colors = FilterChipDefaults.filterChipColors(selectedContainerColor = AmberContainer, selectedLabelColor = AmberSoft)
+                        )
+                        FilterChip(
+                            selected = selectedClass == FindingClassification.INFORMATIONAL,
+                            onClick = { selectedClass = FindingClassification.INFORMATIONAL },
+                            label = { Text("معلومة فقط (${riskReport.infoOnlyCount})", style = MaterialTheme.typography.labelMedium) },
+                            colors = FilterChipDefaults.filterChipColors(selectedContainerColor = CyanContainer, selectedLabelColor = CyanPulse)
+                        )
+                    }
+                }
+                items(filteredFindings, key = { it.id }) { finding ->
                     val border = when (finding.severity) {
                         RiskSeverity.CRITICAL -> CrimsonSoft.copy(alpha = 0.45f)
                         RiskSeverity.HIGH -> AmberSoft.copy(alpha = 0.45f)
                         else -> CyanPulse.copy(alpha = 0.25f)
+                    }
+                    val (classColor, classBg) = when (finding.classification) {
+                        FindingClassification.CONFIRMED_ISSUE -> CrimsonSoft to CrimsonContainer
+                        FindingClassification.LIKELY_INDICATOR -> AmberSoft to AmberContainer
+                        FindingClassification.INFORMATIONAL -> CyanPulse to CyanContainer
                     }
                     CyberCard(borderColor = border) {
                         Row(
@@ -187,12 +237,20 @@ fun RiskScreen(
                             RiskSeverityBadge(severity = finding.severity)
                         }
                         Spacer(modifier = Modifier.height(6.dp))
-                        StatusPill(
-                            label = "درجة الثقة: ${finding.confidence}%",
-                            color = if (finding.confidence >= 88) EmeraldSoft else CyanPulse,
-                            containerColor = AbyssSurface,
-                            showDot = false
-                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            StatusPill(
+                                label = finding.classification.labelAr,
+                                color = classColor,
+                                containerColor = classBg,
+                                showDot = false
+                            )
+                            StatusPill(
+                                label = "الثقة: ${finding.confidence}%",
+                                color = if (finding.confidence >= 88) EmeraldSoft else CyanPulse,
+                                containerColor = AbyssSurface,
+                                showDot = false
+                            )
+                        }
                         Spacer(modifier = Modifier.height(6.dp))
                         LtrTechText(text = "${finding.source} · ${finding.evidenceDetail}", color = CyanPulse)
                         Spacer(modifier = Modifier.height(8.dp))

@@ -190,8 +190,13 @@ fun LanDiscoveryCard(
                                             Text(host.deviceHint, style = MaterialTheme.typography.labelSmall, color = TextSecondary)
                                         }
                                         Row {
-                                            TextButton(onClick = { onSelectTarget(host.ip) }) {
-                                                Text("فحص", style = MaterialTheme.typography.labelSmall, color = CyanPulse)
+                                            TextButton(
+                                                onClick = { onSelectTarget(host.ip) },
+                                                enabled = isAuthorized
+                                            ) {
+                                                Icon(Icons.Outlined.Radar, contentDescription = null, modifier = Modifier.size(14.dp), tint = if (isAuthorized) CyanPulse else TextSecondary)
+                                                Spacer(modifier = Modifier.width(3.dp))
+                                                Text("فحص الآن", style = MaterialTheme.typography.labelSmall, color = if (isAuthorized) CyanPulse else TextSecondary)
                                             }
                                             TextButton(onClick = { onSaveHostAsAsset(host) }) {
                                                 Icon(Icons.Outlined.AddCircleOutline, contentDescription = null, modifier = Modifier.size(14.dp), tint = EmeraldSoft)
@@ -213,6 +218,31 @@ fun LanDiscoveryCard(
                     }
                 }
             }
+        }
+        var macInput by remember { mutableStateOf("") }
+        val macVendor = remember(macInput) {
+            com.example.domain.network.OuiVendorLookup.lookupVendor(macInput)
+        }
+        Spacer(modifier = Modifier.height(10.dp))
+        Text(
+            text = "تحديد مُصنّع MAC (OUI محلياً): يقيد Android 11+ قراءة جدول ARP تلقائياً بدون صلاحيات root.",
+            style = MaterialTheme.typography.labelSmall,
+            color = TextSecondary
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        CyberTextField(
+            value = macInput,
+            onValueChange = { macInput = it },
+            label = "عنوان MAC اختياري (من لوحة الراوتر)",
+            placeholder = "DC:A6:32:11:22:33"
+        )
+        if (macInput.trim().length >= 6) {
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = if (macVendor != null) "المُصنّع المحتمل: $macVendor" else "البادئة غير مدرجة في القاعدة المحلية المصغرة.",
+                style = MaterialTheme.typography.bodySmall,
+                color = if (macVendor != null) EmeraldSoft else TextSecondary
+            )
         }
     }
 }

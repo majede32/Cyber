@@ -239,6 +239,7 @@ private fun CyberLabApp(viewModel: CyberLabViewModel) {
                         CyberTab.SCANNER -> ScannerScreen(
                             assets = assets,
                             scanState = scanState,
+                            riskReport = riskReport,
                             suggestedLocalIp = networkSnapshot.localIpv4.firstOrNull().orEmpty(),
                             lanResult = lanDiscoveryResult,
                             isDiscoveringLan = isDiscoveringLan,

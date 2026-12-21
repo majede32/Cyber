@@ -132,7 +132,19 @@ object UnifiedEvidenceEngine {
             }
         }
 
-        val match = serverSlashVersion.find(trimmed) ?: return null
+        val match = serverSlashVersion.find(trimmed)
+        if (match == null) {
+            val low = trimmed.lowercase()
+            val standalone = when {
+                "cloudflare" in low -> ExtractedIndicator("cloudflare", "cloudflare_cdn", "", 90)
+                "fastly" in low -> ExtractedIndicator("fastly", "fastly_cdn", "", 84)
+                "akamai" in low -> ExtractedIndicator("akamai", "akamai_cdn", "", 82)
+                "cloudfront" in low -> ExtractedIndicator("amazon", "cloudfront", "", 86)
+                "tiktak" in low -> ExtractedIndicator("tiktak", "tiktak_pro", "", 86)
+                else -> null
+            }
+            return standalone
+        }
         val rawProd = normalizeToken(match.groupValues[1])
         val rawVer = match.groupValues[2].trim()
         val vendor = knownVendorAliases[rawProd].orEmpty()

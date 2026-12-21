@@ -15,6 +15,12 @@ enum class RiskSeverity(val labelAr: String, val weight: Int) {
     INFO("معلوماتية", 1)
 }
 
+enum class FindingClassification(val labelAr: String) {
+    CONFIRMED_ISSUE("خلل مؤكّد"),
+    LIKELY_INDICATOR("مؤشر محتمل"),
+    INFORMATIONAL("معلومة فقط")
+}
+
 data class RiskFinding(
     val id: String,
     val title: String,
@@ -22,7 +28,12 @@ data class RiskFinding(
     val confidence: Int, // 0..100 confidence in the underlying observation
     val source: String,
     val evidenceDetail: String,
-    val remediation: String
+    val remediation: String,
+    val classification: FindingClassification = when (severity) {
+        RiskSeverity.CRITICAL, RiskSeverity.HIGH -> FindingClassification.CONFIRMED_ISSUE
+        RiskSeverity.MEDIUM, RiskSeverity.LOW -> FindingClassification.LIKELY_INDICATOR
+        RiskSeverity.INFO -> FindingClassification.INFORMATIONAL
+    }
 )
 
 data class RiskPostureReport(
@@ -33,6 +44,9 @@ data class RiskPostureReport(
     val highCount: Int,
     val mediumCount: Int,
     val lowCount: Int,
+    val confirmedCount: Int = 0,
+    val indicatorCount: Int = 0,
+    val infoOnlyCount: Int = 0,
     val scoreBreakdown: List<String> = emptyList()
 )
 
@@ -570,6 +584,9 @@ object SecurityRiskEngine {
         val med = sorted.count { it.severity == RiskSeverity.MEDIUM }
         val low = sorted.count { it.severity == RiskSeverity.LOW }
         val info = sorted.count { it.severity == RiskSeverity.INFO }
+        val confirmedCount = sorted.count { it.classification == FindingClassification.CONFIRMED_ISSUE }
+        val indicatorCount = sorted.count { it.classification == FindingClassification.LIKELY_INDICATOR }
+        val infoOnlyCount = sorted.count { it.classification == FindingClassification.INFORMATIONAL }
 
         val breakdown = buildList {
             if (crit > 0) add("$crit حرجة")
@@ -596,6 +613,9 @@ object SecurityRiskEngine {
             highCount = high,
             mediumCount = med,
             lowCount = low,
+            confirmedCount = confirmedCount,
+            indicatorCount = indicatorCount,
+            infoOnlyCount = infoOnlyCount,
             scoreBreakdown = breakdown
         )
     }

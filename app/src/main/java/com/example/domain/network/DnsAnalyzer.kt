@@ -38,6 +38,8 @@ data class DnsAnalysisResult(
     val caaRecords: List<String> = emptyList(),
     val spfRecord: String = "",
     val dmarcRecord: String = "",
+    val dkimSelectorsFound: List<String> = emptyList(),
+    val emailPostureSummary: String = "",
     val spfPolicyWarning: String = "",
     val dmarcPolicyWarning: String = "",
     val dnssecValidated: Boolean? = null,
@@ -89,6 +91,7 @@ object DnsAnalyzer {
             var txt = emptyList<String>()
             var caa = emptyList<String>()
             var dmarc = ""
+            val dkimFound = mutableListOf<String>()
 
             if (useExternalDoh) {
                 val aQuery = queryDoh(host, "A", timeoutMs)
@@ -104,22 +107,32 @@ object DnsAnalyzer {
                         ?.answers
                         ?.firstOrNull { it.contains("v=DMARC1", ignoreCase = true) }
                         .orEmpty()
+                    STANDARD_DKIM_SELECTORS.forEach { selector ->
+                        val ans = queryDoh("$selector._domainkey.$host", "TXT", timeoutMs)?.answers.orEmpty()
+                        if (ans.any { it.contains("v=DKIM1", ignoreCase = true) || it.contains("p=", ignoreCase = true) }) {
+                            dkimFound.add(selector)
+                        }
+                    }
                 }
             }
 
             val spf = txt.firstOrNull { it.contains("v=spf1", ignoreCase = true) }.orEmpty()
             val spfWarn = evaluateSpfPolicy(spf)
             val dmarcWarn = evaluateDmarcPolicy(dmarc)
+            val emailSummary = if (!Regex("""^\d+\.\d+\.\d+\.\d+$""").matches(host) && dohOk) {
+                evaluateEmailPosture(spf, dkimFound, dmarc)
+            } else ""
             val isIp = Regex("""^\d+\.\d+\.\d+\.\d+$""").matches(host)
             val warnings = mutableListOf<String>()
 
             if (!isIp && !useExternalDoh) {
-                warnings.add("الوضع المحلي مُفعّل: لم تُستعلم سجلات SPF/DMARC/CAA/DNSSEC خارجياً. فعّل خيار DoH عند الحاجة.")
+                warnings.add("الوضع المحلي مُفعّل: لم تُستعلم سجلات SPF/DKIM/DMARC/CAA/DNSSEC خارجياً. فعّل خيار DoH عند الحاجة.")
             } else if (!isIp && dohOk) {
                 if (spf.isBlank()) warnings.add("سجل SPF مفقود (قد يسمح بانتحال البريد من النطاق).")
                 else if (spfWarn.isNotBlank()) warnings.add(spfWarn)
                 if (dmarc.isBlank()) warnings.add("سجل DMARC مفقود (_dmarc.$host).")
                 else if (dmarcWarn.isNotBlank()) warnings.add(dmarcWarn)
+                if (dkimFound.isEmpty()) warnings.add("لم يُعثر على مفتاح DKIM ضمن المحدّدات القياسية الشائعة.")
                 if (caa.isEmpty()) warnings.add("سجل CAA غير مضبوط لتقييد جهات إصدار الشهادات.")
                 if (dnssecAd == false) warnings.add("توقيع DNSSEC غير مُفعّل أو غير مُتحقق منه.")
             }
@@ -137,6 +150,8 @@ object DnsAnalyzer {
                 caaRecords = caa,
                 spfRecord = spf,
                 dmarcRecord = dmarc,
+                dkimSelectorsFound = dkimFound,
+                emailPostureSummary = emailSummary,
                 spfPolicyWarning = spfWarn,
                 dmarcPolicyWarning = dmarcWarn,
                 dnssecValidated = dnssecAd,
@@ -272,6 +287,22 @@ object DnsAnalyzer {
             "سياسة DMARC في وضع المراقبة فقط (p=none) ولا تمنع انتحال البريد فعلياً."
         } else {
             ""
+        }
+    }
+
+    internal val STANDARD_DKIM_SELECTORS = listOf("default", "google", "selector1", "selector2", "k1", "mail")
+
+    internal fun evaluateEmailPosture(spf: String, dkimFound: List<String>, dmarc: String): String {
+        val score = listOf(
+            spf.isNotBlank() && "+all" !in spf.lowercase(),
+            dkimFound.isNotEmpty(),
+            dmarc.isNotBlank() && "p=none" !in dmarc.lowercase().replace(" ", "")
+        ).count { it }
+        return when (score) {
+            3 -> "حماية البريد قوية (SPF + DKIM + DMARC مفعّلة بسياسات فعالة)."
+            2 -> "حماية البريد متوسطة (مؤشران مفعّلان من أصل 3: SPF/DKIM/DMARC)."
+            1 -> "حماية البريد ضعيفة (يُفضّل استكمال SPF وDKIM وDMARC)."
+            else -> "حماية البريد غير مكتملة — النطاق معرّض لانتحال البريد."
         }
     }
 

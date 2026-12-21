@@ -574,4 +574,72 @@ class CyberLabEngineTest {
         assertFalse(parsed[1].ok)
         assertFalse(parsed[0].summary.contains("\n"))
     }
+
+    @Test
+    fun scanner_urlShorteningAndCloudflareTikTakIdentity_workAccurately() {
+        val longUrl = "https://store.example.com/very/long/nested/catalog/category/summer-sale-2026"
+        val shortened = AuthorizedSecurityScanner.shortenUrlForDisplay(longUrl, maxLen = 40)
+        assertTrue(shortened.length <= 42)
+        assertTrue(shortened.contains("store.example.com/…"))
+
+        val tech = AuthorizedSecurityScanner.detectTechnologies(
+            server = "cloudflare",
+            poweredBy = "",
+            generator = "TikTak PRO",
+            headersText = "CF-Ray: 88ab1234-CDG",
+            html = "<script src=\"https://cdn.tiktakpro.com/app.js\"></script>"
+        )
+        val names = tech.map { it.name }
+        assertTrue(names.contains("Cloudflare (CDN/WAF)"))
+        assertTrue(names.contains("TikTak PRO"))
+        // Should NOT emit duplicate generic "Web Server" or "Generator" entries
+        assertFalse(names.contains("Web Server"))
+        assertFalse(names.contains("Generator"))
+        assertEquals("Cloudflare", AuthorizedSecurityScanner.detectCdnProvider(tech))
+
+        val cfIdentity = UnifiedEvidenceEngine.extractIdentity("cloudflare")
+        assertNotNull(cfIdentity)
+        assertEquals("cloudflare", cfIdentity!!.vendor)
+        assertEquals("cloudflare_cdn", cfIdentity.product)
+    }
+
+    @Test
+    fun dnsAnalyzer_evaluateEmailPosture_scoresSpfDkimDmarc() {
+        assertTrue(DnsAnalyzer.evaluateEmailPosture("v=spf1 -all", listOf("default"), "v=DMARC1; p=reject").contains("قوية"))
+        assertTrue(DnsAnalyzer.evaluateEmailPosture("v=spf1 +all", emptyList(), "v=DMARC1; p=none").contains("غير مكتملة"))
+        assertTrue(DnsAnalyzer.evaluateEmailPosture("v=spf1 ~all", listOf("google"), "").contains("متوسطة"))
+    }
+
+    @Test
+    fun riskEngine_classifiesFindingsIntoConfirmedIndicatorAndInfo() {
+        val web = WebFingerprintResult(
+            targetUrl = "https://lab.local",
+            finalUrl = "https://lab.local",
+            statusCode = 200,
+            latencyMs = 15,
+            securityHeaders = listOf(SecurityHeaderCheck("Strict-Transport-Security", false, "")),
+            corsWildcard = true,
+            corsAllowCredentials = false,
+            redirectAudit = com.example.domain.network.RedirectAuditResult(
+                hops = listOf(com.example.domain.network.RedirectHop("https://lab.local", 301, "http://lab.local/login")),
+                finalUrl = "http://lab.local/login",
+                hasHttpsDowngrade = true
+            )
+        )
+        val report = SecurityRiskEngine.evaluate(webResult = web)
+        assertEquals(com.example.domain.risk.FindingClassification.CONFIRMED_ISSUE, report.findings.first { it.id == "web_https_downgrade" }.classification)
+        assertEquals(com.example.domain.risk.FindingClassification.LIKELY_INDICATOR, report.findings.first { it.id == "web_missing_headers" }.classification)
+        assertEquals(com.example.domain.risk.FindingClassification.INFORMATIONAL, report.findings.first { it.id == "web_cors_wildcard" }.classification)
+        assertTrue(report.confirmedCount >= 1)
+        assertTrue(report.indicatorCount >= 1)
+        assertTrue(report.infoOnlyCount >= 1)
+    }
+
+    @Test
+    fun ouiVendorLookup_resolvesCommonPrefixesAndRejectsInvalidInput() {
+        assertEquals("Raspberry Pi Trading", com.example.domain.network.OuiVendorLookup.lookupVendor("dc:a6:32:12:34:56"))
+        assertEquals("VMware", com.example.domain.network.OuiVendorLookup.lookupVendor("00-50-56-AA-BB-CC"))
+        assertEquals("Ubiquiti Networks", com.example.domain.network.OuiVendorLookup.lookupVendor("F09FC2112233"))
+        assertEquals(null, com.example.domain.network.OuiVendorLookup.lookupVendor("123"))
+    }
 }

@@ -97,6 +97,7 @@ data class WebFingerprintResult(
     val wellKnownChecks: List<WellKnownPathCheck> = emptyList(),
     val redirectAudit: RedirectAuditResult? = null,
     val errorDisclosureHints: List<String> = emptyList(),
+    val behindCdnProvider: String = "",
     val tlsInfo: TlsCertificateInfo? = null,
     val error: String? = null
 )
@@ -421,6 +422,7 @@ object AuthorizedSecurityScanner {
                 }
 
                 val tech = detectTechnologies(server, poweredBy, generator, headersConcat, bodySample)
+                val cdnProvider = detectCdnProvider(tech)
                 val corsOrigin = conn.getHeaderField("Access-Control-Allow-Origin")?.trim().orEmpty()
                 val corsWildcard = corsOrigin == "*"
                 val corsAllowCreds = conn.getHeaderField("Access-Control-Allow-Credentials")
@@ -459,6 +461,7 @@ object AuthorizedSecurityScanner {
                     wellKnownChecks = wellKnown,
                     redirectAudit = redirectAudit,
                     errorDisclosureHints = errorHints,
+                    behindCdnProvider = cdnProvider,
                     tlsInfo = tlsInfo
                 )
             } catch (e: Exception) {
@@ -631,6 +634,28 @@ object AuthorizedSecurityScanner {
         }
     }
 
+    internal fun detectCdnProvider(detectedTech: List<TechIndicator>): String {
+        val cdn = detectedTech.firstOrNull { t ->
+            t.name.contains("Cloudflare", ignoreCase = true) ||
+                t.name.contains("CloudFront", ignoreCase = true) ||
+                t.name.contains("Fastly", ignoreCase = true) ||
+                t.name.contains("Akamai", ignoreCase = true)
+        }
+        return cdn?.name?.substringBefore(" (").orEmpty()
+    }
+
+    internal fun shortenUrlForDisplay(rawUrl: String, maxLen: Int = 46): String {
+        val trimmed = rawUrl.trim()
+        if (trimmed.length <= maxLen) return trimmed
+        val withoutScheme = trimmed.removePrefix("https://").removePrefix("http://")
+        if (withoutScheme.length <= maxLen) return withoutScheme
+        val host = withoutScheme.substringBefore('/')
+        val path = withoutScheme.substringAfter('/', "")
+        if (path.isEmpty()) return host.take(maxLen - 1) + "…"
+        val tailLen = (maxLen - host.length - 4).coerceAtLeast(8)
+        return "$host/…${path.takeLast(tailLen)}"
+    }
+
     internal fun detectTechnologies(
         server: String,
         poweredBy: String,
@@ -641,28 +666,69 @@ object AuthorizedSecurityScanner {
         val found = mutableListOf<TechIndicator>()
         val hLow = headersText.lowercase()
         val sLow = server.lowercase()
+        val pLow = poweredBy.lowercase()
+        val gLow = generator.lowercase()
         val bLow = html.lowercase()
 
-        if (server.isNotBlank()) found.add(TechIndicator("Web Server", server, 92))
-        if (poweredBy.isNotBlank()) found.add(TechIndicator("Backend / Runtime", poweredBy, 84))
-        if (generator.isNotBlank()) found.add(TechIndicator("Generator", generator, 82))
+        var matchedSpecificServer = false
+        var matchedSpecificBackend = false
 
         // Servers & Proxies
-        if ("nginx" in sLow) found.add(TechIndicator("Nginx", "Server header", 90))
-        if ("apache" in sLow) found.add(TechIndicator("Apache HTTP Server", "Server header", 90))
-        if ("litespeed" in sLow) found.add(TechIndicator("LiteSpeed", "Server header", 88))
-        if ("caddy" in sLow) found.add(TechIndicator("Caddy", "Server header", 88))
-        if ("envoy" in sLow) found.add(TechIndicator("Envoy Proxy", "Server header", 85))
-        if ("varnish" in hLow) found.add(TechIndicator("Varnish Cache", "X-Varnish / Via header", 78))
+        if ("nginx" in sLow) {
+            matchedSpecificServer = true
+            found.add(TechIndicator("Nginx", server.ifBlank { "Server header" }, 92))
+        }
+        if ("apache" in sLow) {
+            matchedSpecificServer = true
+            found.add(TechIndicator("Apache HTTP Server", server.ifBlank { "Server header" }, 92))
+        }
+        if ("litespeed" in sLow) {
+            matchedSpecificServer = true
+            found.add(TechIndicator("LiteSpeed", server.ifBlank { "Server header" }, 90))
+        }
+        if ("caddy" in sLow) {
+            matchedSpecificServer = true
+            found.add(TechIndicator("Caddy", server.ifBlank { "Server header" }, 90))
+        }
+        if ("envoy" in sLow) {
+            matchedSpecificServer = true
+            found.add(TechIndicator("Envoy Proxy", server.ifBlank { "Server header" }, 88))
+        }
+        if ("varnish" in hLow) found.add(TechIndicator("Varnish Cache", "X-Varnish / Via header", 80))
 
         // CDN / WAF
-        if ("cf-ray" in hLow || "cloudflare" in sLow) found.add(TechIndicator("Cloudflare (CDN/WAF)", "CF-Ray / Server header", 90))
-        if ("x-amz-cf-id" in hLow || "cloudfront" in hLow) found.add(TechIndicator("Amazon CloudFront", "CDN header", 86))
-        if ("x-fastly-request-id" in hLow || "fastly" in hLow) found.add(TechIndicator("Fastly CDN", "Fastly header", 84))
-        if ("x-akamai" in hLow || "akamai" in hLow) found.add(TechIndicator("Akamai CDN", "Akamai header", 82))
+        if ("cf-ray" in hLow || "cloudflare" in sLow) {
+            if ("cloudflare" in sLow) matchedSpecificServer = true
+            found.add(
+                TechIndicator(
+                    "Cloudflare (CDN/WAF)",
+                    if ("cf-ray" in hLow) "CF-Ray header" else "Server: cloudflare",
+                    94
+                )
+            )
+        }
+        if ("x-amz-cf-id" in hLow || "cloudfront" in hLow) found.add(TechIndicator("Amazon CloudFront", "CDN header", 88))
+        if ("x-fastly-request-id" in hLow || "fastly" in hLow) found.add(TechIndicator("Fastly CDN", "Fastly header", 86))
+        if ("x-akamai" in hLow || "akamai" in hLow) found.add(TechIndicator("Akamai CDN", "Akamai header", 84))
 
-        // CMS & Commerce
-        if ("wp-content" in bLow || "wp-includes" in bLow || "wordpress" in generator.lowercase()) {
+        // CMS & Commerce Platforms
+        if ("tiktakpro" in bLow || "tiktak-pro" in bLow || "tiktak.net" in bLow || "tiktak.co" in bLow ||
+            "tiktak" in gLow || "tiktak" in hLow ||
+            ("tiktak" in bLow && ("cdn" in bLow || "pro" in bLow || "store" in bLow || "shop" in bLow))
+        ) {
+            found.add(
+                TechIndicator(
+                    "TikTak PRO",
+                    when {
+                        "tiktak" in gLow -> "Generator: $generator"
+                        "tiktak" in hLow -> "HTTP Header signature"
+                        else -> "HTML/CDN platform signature"
+                    },
+                    if ("tiktakpro" in bLow || "tiktak" in gLow || "tiktak" in hLow) 92 else 80
+                )
+            )
+        }
+        if ("wp-content" in bLow || "wp-includes" in bLow || "wordpress" in gLow) {
             val verMatch = Regex("""content=["']WordPress\s+([0-9.]+)""", RegexOption.IGNORE_CASE).find(html)
             found.add(
                 TechIndicator(
@@ -674,16 +740,36 @@ object AuthorizedSecurityScanner {
         }
         if ("woocommerce" in bLow) found.add(TechIndicator("WooCommerce", "HTML signature", 78))
         if ("cdn.shopify.com" in bLow || "x-shopid" in hLow) found.add(TechIndicator("Shopify", "CDN/Header signature", 88))
-        if ("drupal" in bLow || "x-drupal-cache" in hLow || "drupal" in generator.lowercase()) found.add(TechIndicator("Drupal CMS", "Header/HTML signature", 76))
-        if ("joomla" in bLow || "joomla" in generator.lowercase()) found.add(TechIndicator("Joomla CMS", "Generator/HTML signature", 76))
-        if ("ghost" in generator.lowercase() || "ghost-portal" in bLow) found.add(TechIndicator("Ghost CMS", "Generator/HTML signature", 74))
+        if ("drupal" in bLow || "x-drupal-cache" in hLow || "drupal" in gLow) found.add(TechIndicator("Drupal CMS", "Header/HTML signature", 76))
+        if ("joomla" in bLow || "joomla" in gLow) found.add(TechIndicator("Joomla CMS", "Generator/HTML signature", 76))
+        if ("ghost" in gLow || "ghost-portal" in bLow) found.add(TechIndicator("Ghost CMS", "Generator/HTML signature", 74))
 
         // Backend frameworks
-        if ("laravel_session" in hLow || "xsrf-token" in hLow) found.add(TechIndicator("Laravel", "Session/XSRF cookie pattern", 72))
-        if ("csrftoken" in hLow && "django" in bLow) found.add(TechIndicator("Django", "Cookie/HTML pattern", 66))
-        if ("x-aspnet-version" in hLow || "__viewstate" in bLow) found.add(TechIndicator("ASP.NET", "Header/ViewState signature", 84))
-        if ("express" in poweredBy.lowercase()) found.add(TechIndicator("Express.js", "X-Powered-By header", 84))
-        if ("php" in poweredBy.lowercase() || "phpsessid" in hLow) found.add(TechIndicator("PHP", "Header/Cookie signature", 78))
+        if ("laravel_session" in hLow || "xsrf-token" in hLow) found.add(TechIndicator("Laravel", "Session/XSRF cookie pattern", 74))
+        if ("csrftoken" in hLow && "django" in bLow) found.add(TechIndicator("Django", "Cookie/HTML pattern", 68))
+        if ("x-aspnet-version" in hLow || "__viewstate" in bLow) {
+            matchedSpecificBackend = true
+            found.add(TechIndicator("ASP.NET", "Header/ViewState signature", 86))
+        }
+        if ("express" in pLow) {
+            matchedSpecificBackend = true
+            found.add(TechIndicator("Express.js", "X-Powered-By header", 86))
+        }
+        if ("php" in pLow || "phpsessid" in hLow) {
+            if ("php" in pLow) matchedSpecificBackend = true
+            found.add(TechIndicator("PHP", "Header/Cookie signature", 80))
+        }
+
+        // Generic header fallbacks only when no specific named match already covers them
+        if (server.isNotBlank() && !matchedSpecificServer) {
+            found.add(TechIndicator("Web Server", server, 76))
+        }
+        if (poweredBy.isNotBlank() && !matchedSpecificBackend) {
+            found.add(TechIndicator("Backend / Runtime", poweredBy, 72))
+        }
+        if (generator.isNotBlank() && "wordpress" !in gLow && "drupal" !in gLow && "joomla" !in gLow && "ghost" !in gLow && "tiktak" !in gLow) {
+            found.add(TechIndicator("Generator", generator, 74))
+        }
 
         // Frontend frameworks & libraries
         if ("__next_data__" in bLow || "/_next/" in bLow) found.add(TechIndicator("Next.js", "/_next/ asset signature", 86))
@@ -695,7 +781,7 @@ object AuthorizedSecurityScanner {
         if ("jquery" in bLow) found.add(TechIndicator("jQuery", "Script reference in HTML", 64))
         if ("bootstrap" in bLow) found.add(TechIndicator("Bootstrap", "CSS/JS reference in HTML", 60))
 
-        return found.distinctBy { it.name }
+        return found.distinctBy { it.name }.sortedByDescending { it.confidence }
     }
 
     fun portFindingToEvidence(host: String, finding: PortFinding): EvidenceEntity {

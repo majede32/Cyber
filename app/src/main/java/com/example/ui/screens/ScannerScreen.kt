@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -52,6 +53,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,6 +66,7 @@ import com.example.data.local.AssetEntity
 import com.example.domain.network.DiscoveredHost
 import com.example.domain.network.LanDiscoveryResult
 import com.example.domain.network.PortFinding
+import com.example.domain.risk.RiskPostureReport
 import com.example.domain.scanner.MultiStageScanState
 import com.example.domain.scanner.ScanProfile
 import com.example.domain.scanner.ScanStageConfig
@@ -71,6 +74,7 @@ import com.example.domain.scanner.ScanStageStatus
 import com.example.domain.scanner.computeScanDiff
 import com.example.domain.scheduler.AuditScheduleConfig
 import com.example.domain.scheduler.ScheduledAuditRecord
+import kotlinx.coroutines.launch
 import com.example.ui.components.CyberCard
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
@@ -94,6 +98,7 @@ import com.example.ui.theme.TextSecondary
 fun ScannerScreen(
     assets: List<AssetEntity>,
     scanState: MultiStageScanState,
+    riskReport: RiskPostureReport,
     suggestedLocalIp: String,
     lanResult: LanDiscoveryResult?,
     isDiscoveringLan: Boolean,
@@ -137,8 +142,12 @@ fun ScannerScreen(
         scanState.tlsResult != null ||
         scanState.dnsResult != null
 
+    val listState = rememberLazyListState()
+    val uiScope = rememberCoroutineScope()
+
     Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
+            state = listState,
             modifier = Modifier.fillMaxSize().widthIn(max = 760.dp),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -389,6 +398,12 @@ fun ScannerScreen(
                 }
             }
 
+            if (hasResults && !scanState.isRunning) {
+                item {
+                    ScanExecutiveSummaryCard(scanState = scanState, riskReport = riskReport)
+                }
+            }
+
             item {
                 NetworkMapperCard(scanState = scanState, lanResult = lanResult)
             }
@@ -396,7 +411,15 @@ fun ScannerScreen(
                 item { StageLogCard(scanState.stageLogs) }
             }
             scanState.udpResult?.let { item { UdpScanResultCard(it) } }
-            scanState.portResult?.let { item { PortScanResultCard(it, onSavePortFinding) } }
+            scanState.portResult?.let {
+                item {
+                    PortScanResultCard(
+                        ports = it,
+                        onSavePortFinding = onSavePortFinding,
+                        behindCdnProvider = scanState.webResult?.behindCdnProvider.orEmpty()
+                    )
+                }
+            }
             scanState.webResult?.let { item { WebResultCard(it) } }
             scanState.tlsResult?.let { item { TlsResultCard(it) } }
             scanState.dnsResult?.let { item { DnsResultCard(it) } }
@@ -410,7 +433,27 @@ fun ScannerScreen(
                     result = lanResult,
                     onStartDiscovery = onStartLanDiscovery,
                     onCancelDiscovery = onCancelLanDiscovery,
-                    onSelectTarget = { ip -> targetInput = ip },
+                    onSelectTarget = { ip ->
+                        targetInput = ip
+                        if (isAuthorized && !scanState.isRunning) {
+                            onRunScan(
+                                ip,
+                                ScanStageConfig(
+                                    runPorts = runPorts,
+                                    runUdp = runUdp,
+                                    runWeb = runWeb,
+                                    runTls = runTls,
+                                    runDns = runDns,
+                                    customPorts = customPorts,
+                                    customUdpPorts = customUdpPorts,
+                                    timeoutMs = timeoutMs,
+                                    maxConcurrency = maxConcurrency,
+                                    useExternalDoh = useExternalDoh
+                                )
+                            )
+                            uiScope.launch { listState.animateScrollToItem(0) }
+                        }
+                    },
                     onSaveHostAsAsset = onSaveHostAsAsset
                 )
             }
